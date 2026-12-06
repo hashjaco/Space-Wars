@@ -46,7 +46,17 @@ public final class Main extends Application {
         // --garage: solo, opening in the garage. Both for looking at art, like --onfoot.
         String level = getParameters().getRaw().stream().filter(a -> a.startsWith("--level=")).findFirst().orElse(null);
         boolean garage = getParameters().getRaw().contains("--garage");
-        if (level != null || garage) {
+        // --bench=debrief|garage|flow[,coop]: that screen (or a level clear through both), driven on
+        // its own, worst frame per second to stderr. See GameLoop.devBench.
+        String bench = getParameters().getRaw().stream().filter(a -> a.startsWith("--bench=")).findFirst().orElse(null);
+        if (bench != null) {
+            String[] spec = bench.substring("--bench=".length()).split(",");
+            GameLoop.devBench = spec[0];
+            GameMode mode = spec.length > 1 && spec[1].equals("coop") ? GameMode.COOP : GameMode.SOLO;
+            // The flow bench fights level 5's flagship, clears it, reads the debrief and shops.
+            com.hashimjacobs.spacecase.engine.SpawnDirector.devBossNow = spec[0].equals("flow");
+            router.startGame(mode, SaveSlot.forReplay(mode, Level.values()[spec[0].equals("flow") ? 4 : 0]));
+        } else if (level != null || garage) {
             String[] spec = level == null ? new String[] {"1"} : level.substring("--level=".length()).split(",");
             com.hashimjacobs.spacecase.engine.SpawnDirector.devBossNow = spec.length > 1 && spec[1].equals("boss");
             GameLoop.devGarage = garage;
@@ -77,6 +87,12 @@ public final class Main extends Application {
         stage.show();
         // After show, so the title bar's size is known and the window can be sized around the game.
         SceneRouter.applyResolution(stage, settings.windowHeight());
+    }
+
+    /** Lets the last queued preference writes reach the disk before the JVM goes. */
+    @Override
+    public void stop() {
+        com.hashimjacobs.spacecase.prefs.PrefsWriter.drain();
     }
 
     public static void main(String[] args) {

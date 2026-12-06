@@ -379,6 +379,24 @@ public final class Renderer {
         drawBars(director.level(), world.tick());
     }
 
+    /**
+     * What goes under the debrief: the level's sky and rock, still scrolling, and nothing else.
+     *
+     * The report veils the arena at nearly 80%, so the ships, sparks and HUD under it were drawn
+     * every frame to be all but painted out -- and the sparks are SCREEN passes of their own on the
+     * Pi. What still reads through the veil is the backdrop, so that is what is kept.
+     */
+    public void drawUnderDebrief(World world, SpawnDirector director) {
+        arena(director.level().orientation().arenaWidth());
+        drawBars(director.level(), world.tick());
+        gc.save();
+        skyWindow(-SHAKE_MARGIN, arenaW + SHAKE_MARGIN, -SHAKE_MARGIN, GameConfig.HEIGHT + SHAKE_MARGIN);
+        drawScrollingBackground(director.level(), world.tick());
+        drawTerrain(world);
+        gc.restore();
+        drawVignette();
+    }
+
     public void draw(World world, SpawnDirector director) {
         arena(director.level().orientation().arenaWidth());
         drawBars(director.level(), world.tick());
@@ -845,6 +863,9 @@ public final class Renderer {
 
     private void drawParticle(Particle particle) {
         double life = particle.remaining();
+        if (life <= 0) {
+            return;     // invisible, and an arc would still cost a SCREEN pass
+        }
         Color color = switch (particle.kind()) {
             case SPARK -> SPARK;
             case MUZZLE -> Color.WHITE;

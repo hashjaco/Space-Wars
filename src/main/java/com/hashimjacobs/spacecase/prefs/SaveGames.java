@@ -344,10 +344,6 @@ public final class SaveGames {
     }
 
     private void flush() {
-        try {
-            store.flush();
-        } catch (BackingStoreException e) {
-            // Losing a checkpoint is not worth interrupting play over.
-        }
+        PrefsWriter.flush(store);
     }
 }
