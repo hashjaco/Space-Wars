@@ -1,6 +1,5 @@
 package com.hashimjacobs.spacecase.prefs;
 
-import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 
 import com.hashimjacobs.spacecase.mode.GameMode;
@@ -62,11 +61,7 @@ public final class HighScores {
             return false;
         }
         store.putInt(key, score);
-        try {
-            store.flush();
-        } catch (BackingStoreException e) {
-            // Losing a high score is not worth interrupting play over.
-        }
+        PrefsWriter.flush(store);
         return true;
     }
 }

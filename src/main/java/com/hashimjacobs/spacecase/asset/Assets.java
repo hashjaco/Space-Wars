@@ -10,7 +10,12 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.IntFunction;
+
+import javafx.application.Platform;
 
 import javafx.scene.image.Image;
 import javafx.scene.image.PixelFormat;
@@ -49,8 +54,42 @@ public final class Assets {
     private record BaseKey(ChassisArt art, String kit, ChassisArt.View view) {
     }
 
-    /** Each CG hull's straight green loop as ARGB, decoded once; every paint and pose derives from it. */
-    private static final Map<BaseKey, List<int[]>> CHASSIS_BASE = new HashMap<>();
+    /**
+     * Each CG hull's straight green loop as ARGB, decoded once; every paint and pose derives from it.
+     * Concurrent because the garage's turntable decodes on {@link #PAINTER} while a fight's hulls
+     * decode on the FX thread.
+     */
+    private static final Map<BaseKey, List<int[]>> CHASSIS_BASE = new ConcurrentHashMap<>();
+
+    /**
+     * Turntable loops ready to draw, the most recently shown last. Bounded: every paint browsed is
+     * 36 frames of 256 px -- nine megabytes of image and as much again of texture -- and a pilot
+     * flipping through the catalogue would otherwise keep every one. FX thread only.
+     */
+    private static final int TURNS_KEPT = 8;
+    private static final Map<PoseKey, List<Image>> TURNS = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<PoseKey, List<Image>> eldest) {
+            return size() > TURNS_KEPT;
+        }
+    };
+    /** Turntables queued or being painted. FX thread only. */
+    private static final Set<PoseKey> TURNS_PENDING = new HashSet<>();
+    /** When each look was last asked for, so a paint browsed past before its turn is skipped. */
+    private static final Map<PoseKey, Long> TURNS_ASKED = new ConcurrentHashMap<>();
+    private static final long STALE_NANOS = 1_000_000_000L;
+    /**
+     * Decodes and paints turntables off the FX thread: one look is 36 PNG decodes and 2.4 million
+     * pixels through {@link HullPaint}, which on a Pi 5 stalled the garage for up to two thirds of a
+     * second per bay and per paint browsed. One low-priority thread, so it never competes with
+     * the frame for more than a core.
+     */
+    private static final ExecutorService PAINTER = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "turntable-painter");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.MIN_PRIORITY);
+        return thread;
+    });
     /** Twice the drawn box, so a hull stays sharp on a 2x display. */
     private static final int HULL_W = (int) (Sprite.P1_STRAIGHT.width() * 2), HULL_H = (int) (Sprite.P1_STRAIGHT.height() * 2);
     /** The turntable frames' own size: the garage shows the hull far bigger than it flies. */
@@ -194,28 +233,74 @@ public final class Assets {
     public static List<Image> chassisFrames(ChassisArt art, String kit, ChassisArt.View view, float hue,
                                             float saturation, int pose, boolean hit) {
         requireLoaded(art);
-        return CHASSIS_FRAMES.computeIfAbsent(new PoseKey(art, kit, view, hue, saturation, pose, hit), key -> {
-            int w = view == ChassisArt.View.TURN ? TURN_PX : view == ChassisArt.View.SIDE ? HULL_H : HULL_W;
-            int h = view == ChassisArt.View.TURN ? TURN_PX : view == ChassisArt.View.SIDE ? HULL_W : HULL_H;
-            List<int[]> base = CHASSIS_BASE.computeIfAbsent(new BaseKey(art, kit, view), missing -> {
-                List<int[]> decoded = new ArrayList<>(view.frameCount());
-                for (int index = 1; index <= view.frameCount(); index++) {
-                    Image image = decode(art.framePath(kit, view, index), w, h);
-                    int[] argb = new int[w * h];
-                    image.getPixelReader().getPixels(0, 0, w, h, PixelFormat.getIntArgbInstance(), argb, 0, w);
-                    decoded.add(argb);
-                }
-                return decoded;
+        return CHASSIS_FRAMES.computeIfAbsent(new PoseKey(art, kit, view, hue, saturation, pose, hit),
+                Assets::paintChassis);
+    }
+
+    /**
+     * The garage's turntable for a look, or null while it is still being painted -- the caller keeps
+     * showing whatever it showed last. Never blocks: the first ask queues the work on
+     * {@link #PAINTER} and the frames turn up a few frames later.
+     */
+    public static List<Image> turntableIfReady(ChassisArt art, String kit, float hue, float saturation) {
+        requireLoaded(art);
+        PoseKey key = new PoseKey(art, kit, ChassisArt.View.TURN, hue, saturation, 2, false);
+        List<Image> frames = TURNS.get(key);
+        if (frames != null) {
+            return frames;
+        }
+        TURNS_ASKED.put(key, System.nanoTime());
+        if (TURNS_PENDING.add(key)) {
+            PAINTER.execute(() -> {
+                Long asked = TURNS_ASKED.get(key);
+                // Browsed past while it waited behind other paints: nobody is looking at it now.
+                List<Image> painted = asked == null || System.nanoTime() - asked > STALE_NANOS
+                        ? null : paintChassis(key);
+                Platform.runLater(() -> {
+                    TURNS_PENDING.remove(key);
+                    if (painted != null) {
+                        TURNS.put(key, painted);
+                    }
+                });
             });
-            List<Image> frames = new ArrayList<>(base.size());
-            for (int[] argb : base) {
-                WritableImage frame = new WritableImage(w, h);
-                frame.getPixelWriter().setPixels(0, 0, w, h, PixelFormat.getIntArgbInstance(),
-                        HullPaint.derive(argb, w, h, hue, saturation, pose, hit, view == ChassisArt.View.SIDE), 0, w);
-                frames.add(frame);
+        }
+        return null;
+    }
+
+    /** Starts painting a look's turntable now, so the garage opens on it rather than waiting for it. */
+    public static void warmTurntable(ChassisArt art, String kit, float hue, float saturation) {
+        turntableIfReady(art, kit, hue, saturation);
+    }
+
+    /**
+     * Decodes (once per hull, kit and view) and paints one loop. Safe off the FX thread: the images
+     * are built here but not shown until whoever asked hands them to the canvas.
+     */
+    private static List<Image> paintChassis(PoseKey key) {
+        ChassisArt art = key.art();
+        String kit = key.kit();
+        ChassisArt.View view = key.view();
+        int w = view == ChassisArt.View.TURN ? TURN_PX : view == ChassisArt.View.SIDE ? HULL_H : HULL_W;
+        int h = view == ChassisArt.View.TURN ? TURN_PX : view == ChassisArt.View.SIDE ? HULL_W : HULL_H;
+        List<int[]> base = CHASSIS_BASE.computeIfAbsent(new BaseKey(art, kit, view), missing -> {
+            List<int[]> decoded = new ArrayList<>(view.frameCount());
+            for (int index = 1; index <= view.frameCount(); index++) {
+                Image image = decode(art.framePath(kit, view, index), w, h);
+                int[] argb = new int[w * h];
+                image.getPixelReader().getPixels(0, 0, w, h, PixelFormat.getIntArgbInstance(), argb, 0, w);
+                decoded.add(argb);
             }
-            return Collections.unmodifiableList(frames);
+            return decoded;
         });
+        List<Image> frames = new ArrayList<>(base.size());
+        for (int[] argb : base) {
+            WritableImage frame = new WritableImage(w, h);
+            frame.getPixelWriter().setPixels(0, 0, w, h, PixelFormat.getIntArgbInstance(),
+                    HullPaint.derive(argb, w, h, key.hue(), key.saturation(), key.pose(), key.hit(),
+                            view == ChassisArt.View.SIDE), 0, w);
+            frames.add(frame);
+        }
+        return Collections.unmodifiableList(frames);
     }
 
     /**

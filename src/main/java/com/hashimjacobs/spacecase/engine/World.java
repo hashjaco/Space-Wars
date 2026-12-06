@@ -293,6 +293,13 @@ public final class World {
             particle.tick();
         }
         distressPlayers();
+        // Swept here as well as in sweep(), which only a fight tick reaches. The victory lap, the
+        // debrief, the garage and the warp run this and nothing else, so a damaged ship's sparks
+        // piled up to MAX_PARTICLES dead ones -- each still drawn, the arcs each a SCREEN pass of
+        // their own, which on a Pi 5 was a third of a second a frame. Cosmetic and outside the
+        // checksum, so sweeping them sooner changes nothing a peer could disagree about.
+        particles.removeIf(Particle::isDead);
+        explosions.removeIf(ActiveExplosion::isFinished);
         for (int i = scheduled.size() - 1; i >= 0; i--) {
             double[] booking = scheduled.get(i);
             if (booking[0] <= tick) {
@@ -592,7 +599,8 @@ public final class World {
     }
 
     /**
-     * Removes every entity marked dead. The single removal point in the engine; safe because no
+     * Removes every entity marked dead. The single removal point for anything that collides --
+     * {@link #tickScenery} also drops spent particles and explosions -- and safe because no
      * iteration over these lists is in progress when it runs.
      */
     public void sweep() {

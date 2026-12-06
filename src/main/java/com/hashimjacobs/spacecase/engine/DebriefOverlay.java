@@ -1,9 +1,12 @@
 package com.hashimjacobs.spacecase.engine;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import javafx.geometry.VPos;
 import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.image.Image;
 import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
@@ -14,6 +17,7 @@ import com.hashimjacobs.spacecase.ui.Pill;
 import com.hashimjacobs.spacecase.ui.Tokens;
 import com.hashimjacobs.spacecase.GameConfig;
 import com.hashimjacobs.spacecase.asset.Assets;
+import com.hashimjacobs.spacecase.asset.Baked;
 import com.hashimjacobs.spacecase.asset.Sprite;
 import com.hashimjacobs.spacecase.mode.Challenge;
 import com.hashimjacobs.spacecase.mode.Debrief;
@@ -167,8 +171,7 @@ final class DebriefOverlay {
         gc.setTextBaseline(VPos.CENTER);
         for (int i = 0; i < groups.length; i++) {
             int paid = 0;
-            gc.setFill(PANEL);
-            gc.fillRoundRect(x, top, chip, 40, Tokens.RADIUS, Tokens.RADIUS);
+            Pill.fill(gc, PANEL, x, top, chip, 40, Tokens.RADIUS);
             double markX = x + 18;
             for (Challenge challenge : groups[i]) {
                 drawMark(markX, top + 20, challenge.in(met), challenge.in(held));
@@ -221,28 +224,68 @@ final class DebriefOverlay {
         gc.setTextBaseline(VPos.TOP);
     }
 
+    private static final double MARK_RADIUS = 6;
+    /** A mark's box: the ring's stroke sits half outside the radius. */
+    private static final double MARK_BOX = 2 * MARK_RADIUS + 2;
+    private static Image markMet, markHeld, markOpen;
+
+    /** Images rather than ovals: each oval filled or stroked on the canvas is its own mask upload on the Pi. */
     private void drawMark(double cx, double cy, boolean now, boolean before) {
-        double r = 6;
-        if (now) {
-            gc.setFill(BRAND);
-            gc.fillOval(cx - r, cy - r, 2 * r, 2 * r);
-            return;
+        if (markMet == null) {
+            markMet = mark(BRAND, true);
+            markHeld = mark(BRAND, false);
+            markOpen = mark(Tokens.TEXT_FAINT, false);
         }
-        gc.setStroke(before ? BRAND : Tokens.TEXT_FAINT);
-        gc.setLineWidth(2);
-        gc.strokeOval(cx - r, cy - r, 2 * r, 2 * r);
+        Image image = now ? markMet : before ? markHeld : markOpen;
+        gc.drawImage(image, cx - MARK_BOX / 2, cy - MARK_BOX / 2, MARK_BOX, MARK_BOX);
+    }
+
+    private static Image mark(Color colour, boolean filled) {
+        return Baked.prerender(MARK_BOX, MARK_BOX, 2, g -> {
+            double c = MARK_BOX / 2, r = MARK_RADIUS;
+            if (filled) {
+                g.setFill(colour);
+                g.fillOval(c - r, c - r, 2 * r, 2 * r);
+            } else {
+                g.setStroke(colour);
+                g.setLineWidth(2);
+                g.strokeOval(c - r, c - r, 2 * r, 2 * r);
+            }
+        });
+    }
+
+    /** Where the rule under the stat rows sits, down from the panel's top: the heading, six rows, a breath. */
+    private static final double DIVIDER_OFFSET = 20 + 44 + STAT_ROWS * Tokens.ROW_DEBRIEF + 10;
+    /** One column's card, by width: the count of pilots sets it, so there are at most four. */
+    private static final Map<Double, Image> CARDS = new HashMap<>();
+
+    /**
+     * The column's panel, edge, brand rule and divider in one image.
+     *
+     * They were two rounded shapes, a rounded rule and a stroked line per column per frame, which
+     * the Pi rasterizes and uploads one by one -- four columns online made sixteen of them.
+     */
+    private static Image card(double width) {
+        return CARDS.computeIfAbsent(width, w -> Baked.prerender(w, PANEL_HEIGHT, 2, g -> {
+            double inset = Tokens.STROKE / 2;
+            g.setFill(PANEL);
+            g.fillRoundRect(0, 0, w, PANEL_HEIGHT, Tokens.RADIUS_L, Tokens.RADIUS_L);
+            g.setStroke(PANEL_EDGE);
+            g.setLineWidth(Tokens.STROKE);
+            g.strokeRoundRect(inset, inset, w - 2 * inset, PANEL_HEIGHT - 2 * inset, Tokens.RADIUS_L, Tokens.RADIUS_L);
+            g.setFill(BRAND);
+            g.fillRoundRect(14, 0, w - 28, 3, 3, 3);
+            double pad = w < 300 ? 12 : 22;
+            g.setStroke(PANEL_EDGE);
+            g.setLineWidth(1);
+            g.strokeLine(pad, DIVIDER_OFFSET + 0.5, w - pad, DIVIDER_OFFSET + 0.5);
+        }));
     }
 
     private void drawColumn(double x, double width, Debrief debrief, Standing standing) {
         boolean narrow = width < 300;
-        gc.setFill(PANEL);
-        gc.fillRoundRect(x, PANEL_TOP, width, PANEL_HEIGHT, Tokens.RADIUS_L, Tokens.RADIUS_L);
-        gc.setStroke(PANEL_EDGE);
-        gc.setLineWidth(Tokens.STROKE);
-        gc.strokeRoundRect(x, PANEL_TOP, width, PANEL_HEIGHT, Tokens.RADIUS_L, Tokens.RADIUS_L);
-        // The brand rule across the top that every card in the game carries.
-        gc.setFill(BRAND);
-        gc.fillRoundRect(x + 14, PANEL_TOP, width - 28, 3, 3, 3);
+        // The panel, its edge, the brand rule every card in the game carries, and the divider.
+        gc.drawImage(card(width), x, PANEL_TOP, width, PANEL_HEIGHT);
 
         double pad = narrow ? 12 : 22;
         double left = x + pad;
@@ -266,10 +309,7 @@ final class DebriefOverlay {
         y = drawStat(left, right, y, "Lives lost", debrief.livesLost(), "", "", row++);
         y = drawStat(left, right, y, narrow ? "Time" : "Clear time", debrief.clearSeconds(), "", "s", row++);
 
-        y += 10;
-        gc.setStroke(PANEL_EDGE);
-        gc.setLineWidth(1);
-        gc.strokeLine(left, y, right, y);
+        y += 10;    // the divider, which is part of the card
         y += 14;
 
         gc.setFont(rowFont);

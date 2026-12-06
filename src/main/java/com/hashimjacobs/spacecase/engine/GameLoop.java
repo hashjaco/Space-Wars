@@ -201,6 +201,23 @@ public final class GameLoop {
     public static boolean devOnFoot;
     /** Dev only ({@code --garage}): the run opens in the garage, for looking at the bays. */
     public static boolean devGarage;
+    /**
+     * Dev only ({@code --bench=debrief|garage|flow[,coop]}): opens on that screen and drives it --
+     * the garage browses paint jobs on its own; {@code flow} fights a flagship for ten seconds, clears
+     * the level, reads the debrief and shops, which is the path that matters. Logs the worst frame
+     * of each second to stderr and quits after {@link #BENCH_SECONDS}. For measuring the screens
+     * between levels on a small board, where nobody can hold a key and read a meter.
+     *
+     * No checkpoint is written, but {@code flow} clears a level and pays for it like any clear:
+     * run it with {@code -Djava.util.prefs.userRoot=<scratch dir>} to keep real pilots out of it.
+     */
+    public static String devBench;
+    private static final int BENCH_SECONDS = 40;
+    /** Every pilot's paint browse in the garage bench, one press per this many ticks. */
+    private static final int BENCH_BROWSE_TICKS = 20;
+    /** The flow bench: this long fighting its flagship, then cleared; this long reading the debrief. */
+    private static final int BENCH_FIGHT_TICKS = 600, BENCH_DEBRIEF_TICKS = 420;
+    private int benchFightTicks;
 
     /** Toggles the frame-time readout. Held-key edge, so one press flips it rather than sixty. */
     private static final KeyCode FRAME_METER_KEY = KeyCode.F3;
@@ -240,6 +257,7 @@ public final class GameLoop {
     private long lastFrameNanos;
     private long meterWindowStart;
     private double worstMs;
+    private int benchSeconds;
     private int worstSteps;
     private double shownMs;
     private int shownSteps;
@@ -349,9 +367,46 @@ public final class GameLoop {
         if (devOnFoot && OnFootStage.missionAfter(director.level()) != null) {
             beginOnFoot();
         }
-        if (devGarage) {
+        if (devGarage || "garage".equals(devBench)) {
             openGarage();
+        } else if ("debrief".equals(devBench)) {
+            openBenchDebrief();
         }
+    }
+
+    /** The debrief for {@code --bench=debrief}: every pilot's column, scored from nothing, recording nothing. */
+    private void openBenchDebrief() {
+        debriefs.clear();
+        standings.clear();
+        Level level = director.level();
+        for (PlayerShip player : world.players()) {
+            Debrief.Tally now = tally(player);
+            debriefs.add(Debrief.of(player.name(), level.indexInGalaxy(), level.galaxy().number(),
+                    director.parTicks(), now, now, director.parTicks()));
+            int career = pilots.careerScore(player.name());
+            standings.add(new Standing(player.name(), Rank.forCareerScore(career), career, false));
+        }
+        phase = Phase.DEBRIEF;
+        phaseTicks = 0;
+    }
+
+    /** The garage bench presses keys the way a pilot would: down to the paint row, then right, again and again. */
+    private void driveBenchGarage() {
+        if (garage == null || !("garage".equals(devBench) || "flow".equals(devBench))) {
+            return;
+        }
+        for (ShipController controller : controllers) {
+            PlayerControls keys = controller.controls();
+            KeyCode press = phaseTicks == 10 || phaseTicks == 12 ? first(keys.down())
+                    : phaseTicks > 20 && phaseTicks % BENCH_BROWSE_TICKS == 0 ? first(keys.right()) : null;
+            if (press != null) {
+                garage.handleKey(press);
+            }
+        }
+    }
+
+    private static KeyCode first(java.util.Collection<KeyCode> keys) {
+        return keys.isEmpty() ? null : keys.iterator().next();
     }
 
     /**
@@ -388,7 +443,7 @@ public final class GameLoop {
         // guest's checkpoint would put the host's pilot in slot 0 and hand it to them on a solo
         // resume -- and resuming a multiplayer run without the other people is meaningless anyway.
         // Clearing a level still counts: recordClear in scoreLevel is deliberately not guarded.
-        if (saves != null && !endless && localSeat == EVERY_SEAT_IS_LOCAL) {
+        if (saves != null && !endless && localSeat == EVERY_SEAT_IS_LOCAL && devBench == null) {
             saves.saveCheckpoint(levelStartSave);
         }
     }
@@ -580,6 +635,8 @@ public final class GameLoop {
             renderer.drawOnFoot(onFoot);
         } else if (phase == Phase.GARAGE) {
             renderer.drawUnderGarage(world, director);
+        } else if (phase == Phase.DEBRIEF) {
+            renderer.drawUnderDebrief(world, director);
         } else {
             renderer.draw(world, director);
             if (phase == Phase.FIGHTING && levelCardTicks > 0) {
@@ -627,6 +684,15 @@ public final class GameLoop {
         lastFrameNanos = frameNanos;
 
         if (frameNanos - meterWindowStart >= METER_WINDOW_NANOS) {
+            if (devBench != null && meterWindowStart != 0) {
+                benchSeconds++;
+                System.err.printf("[bench] %s worst %.1f ms (%d steps) particles %d explosions %d%s%n", phase, worstMs, worstSteps,
+                        world.particles().size(), world.explosions().size(),
+                        garage == null ? "" : "  " + garage.look(0).livery() + "/" + garage.look(0).chassis());
+                if (benchSeconds >= BENCH_SECONDS) {
+                    javafx.application.Platform.exit();
+                }
+            }
             shownMs = worstMs;
             shownSteps = worstSteps;
             worstMs = 0;
@@ -736,7 +802,7 @@ public final class GameLoop {
             sounds.play(SoundFx.ALERT);
         }
         alertSounded = alert;
-        if (director.levelCleared()) {
+        if (director.levelCleared() || ("flow".equals(devBench) && ++benchFightTicks == BENCH_FIGHT_TICKS)) {
             beginVictoryLap();
             return;
         }
@@ -801,7 +867,7 @@ public final class GameLoop {
      * run skips it rather than desync. Never in battle, which has no story to land in.
      */
     private boolean wantsOnFoot() {
-        return OnFootStage.missionAfter(director.level()) != null && handshake == null && intents == null
+        return OnFootStage.missionAfter(director.level()) != null && handshake == null && intents == null && devBench == null
                 && world.mode() != GameMode.BATTLE;
     }
 
@@ -866,6 +932,26 @@ public final class GameLoop {
     private void stepDebrief() {
         phaseTicks++;
         world.tickScenery();
+        if (phaseTicks == 1) {
+            // Each bay's turntable paints off the FX thread while the pilots read their report.
+            for (PlayerShip player : world.players()) {
+                if (!player.isOut() && isLocal(player)) {
+                    GarageOverlay.warm(player.loadout());
+                }
+            }
+        } else if (phaseTicks == 25) {
+            int bays = 0;
+            for (PlayerShip player : world.players()) {
+                bays += !player.isOut() && isLocal(player) ? 1 : 0;
+            }
+            GarageOverlay.warmPad(bays);
+        } else if (phaseTicks == 45) {
+            preloadNextLevel();
+        }
+        if ("flow".equals(devBench) && phaseTicks >= BENCH_DEBRIEF_TICKS) {
+            leaveDebrief();
+            return;
+        }
 
         if (debriefClock() < DebriefOverlay.revealEnd(debriefs)
                 && DebriefOverlay.bonusLandsOn(phaseTicks, debriefs)) {
@@ -884,9 +970,23 @@ public final class GameLoop {
             debriefArmed = false;
             return;
         }
+        leaveDebrief();
+    }
+
+    private void leaveDebrief() {
+        if (phaseTicks < 45) {
+            preloadNextLevel();     // left before the debrief got to it
+        }
         openGarage();
-        // Started here rather than on the way out of the garage: the next level's art now decodes
-        // while the pilots shop, so the warp afterwards is almost always instant.
+    }
+
+    /**
+     * Starts the next level's art decoding, from the debrief: it runs while the pilots read and
+     * shop, so the warp afterwards is almost always instant. Not on the press that opens the
+     * garage, where building a hundred loader requests added to the garage's own first frame.
+     * Nothing on screen is dropped: the debrief draws only sky and rock.
+     */
+    private void preloadNextLevel() {
         Level next = director.level().next();
         // Head art too, or a multi-part flagship stutters through a synchronous decode on arrival.
         Assets.preload(next.skyLayers(), next.enemyArts(), next.boss().art(), next.boss().headArt(),
@@ -934,6 +1034,7 @@ public final class GameLoop {
      */
     private void stepGarage() {
         phaseTicks++;
+        driveBenchGarage();
         world.tickScenery();
         if (!garage.everyoneDone()) {
             return;

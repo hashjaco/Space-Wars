@@ -1,6 +1,5 @@
 package com.hashimjacobs.spacecase.prefs;
 
-import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 
 /**
@@ -156,10 +155,6 @@ public final class Pilots {
     }
 
     private static void flush(Preferences node) {
-        try {
-            node.flush();
-        } catch (BackingStoreException e) {
-            // Losing a pilot's progress is not worth interrupting play over.
-        }
+        PrefsWriter.flush(node);
     }
 }

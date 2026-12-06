@@ -110,11 +110,27 @@ final class GarageOverlay {
                 GameConfig.WIDTH / 2, GameConfig.HEIGHT - 26);
 
         int bays = session.bayCount();
-        double bayWidth = (GameConfig.WIDTH - 2 * MARGIN - (bays - 1) * BAY_GAP) / Math.max(1, bays);
-        boolean narrow = bays > 1;
         for (int bay = 0; bay < bays; bay++) {
-            drawBay(session, bay, MARGIN + bay * (bayWidth + BAY_GAP), bayWidth, narrow, tick);
+            drawBay(session, bay, MARGIN + bay * (bayWidth(bays) + BAY_GAP), bayWidth(bays), bays > 1, tick);
         }
+    }
+
+    private static double bayWidth(int bays) {
+        return (GameConfig.WIDTH - 2 * MARGIN - (bays - 1) * BAY_GAP) / Math.max(1, bays);
+    }
+
+    /** How big the ship turns in a bay {@code width} across, beside its sidebar. */
+    private static double showcaseSize(double width, boolean narrow) {
+        double sideWidth = narrow ? SIDEBAR_NARROW : SIDEBAR_WIDE;
+        return Math.min(narrow ? SHOWCASE_NARROW : SHOWCASE_WIDE, width - sideWidth - 20);
+    }
+
+    /**
+     * Bakes the lift pad a garage of {@code bays} will draw, ahead of it opening. Two canvas
+     * snapshots, which on the Pi made the garage's first frame most of a tenth of a second.
+     */
+    static void warmPad(int bays) {
+        PADS.computeIfAbsent(showcaseSize(bayWidth(bays), bays > 1), Pad::new);
     }
 
     private void drawBay(GarageSession session, int bay, double x, double width, boolean narrow, int tick) {
@@ -124,8 +140,8 @@ final class GarageOverlay {
         double height = GameConfig.HEIGHT - SIDEBAR_TOP - SIDEBAR_BOTTOM_GAP;
 
         // The ship column: everything left of the sidebar, the pad a little above its middle.
-        double size = Math.min(narrow ? SHOWCASE_NARROW : SHOWCASE_WIDE, sideX - x - 20);
-        drawShowcase(session.look(bay), x + (sideX - x) / 2, top + height * 0.42, size, tick);
+        double size = showcaseSize(width, narrow);
+        drawShowcase(bay, session.look(bay), x + (sideX - x) / 2, top + height * 0.42, size, tick);
 
         // Every rounded box here goes through Pill, every rule is a thin rect and the pad is drawn
         // once: on the Pi each shape filled or stroked on the canvas is a mask uploaded on its own,
@@ -217,7 +233,21 @@ final class GarageOverlay {
         gc.fillRect(x0, y - 0.5, x1 - x0, 1);
     }
 
-    private void drawShowcase(GarageSession.Look look, double centreX, double centreY, double size, int tick) {
+    /**
+     * What each bay's pad last turned, kept while the look under the cursor is still being painted
+     * off the FX thread: browsing paint shows the old hull a moment longer rather than freezing.
+     */
+    private final Map<Integer, List<Image>> turning = new HashMap<>();
+
+    /** Starts painting a loadout's turntable before its garage opens, so the pad is not empty at first. */
+    static void warm(com.hashimjacobs.spacecase.garage.Loadout loadout) {
+        ChassisArt art = ChassisArt.named(loadout.chassis().name());
+        if (art != null) {
+            Assets.warmTurntable(art, loadout.kit().slug(), loadout.livery().hue(), loadout.livery().saturation());
+        }
+    }
+
+    private void drawShowcase(int bay, GarageSession.Look look, double centreX, double centreY, double size, int tick) {
         // The pad: a lit ring on the deck, and a cone of light from the gantry above it.
         Pad pad = PADS.computeIfAbsent(size, Pad::new);
         double padX = centreX - size * 0.62 - Pad.BLEED, padY = centreY - size * 0.95 - Pad.BLEED;
@@ -229,10 +259,19 @@ final class GarageOverlay {
 
         ChassisArt art = ChassisArt.named(look.chassis().name());
         if (art != null) {
-            Image frame = Assets.chassisFrames(art, look.kit().slug(), ChassisArt.View.TURN, look.livery().hue(),
-                    look.livery().saturation(), 2, false).get(ChassisArt.View.TURN.frameIndexAt(tick));
-            gc.drawImage(frame, centreX - size / 2, centreY - size / 2, size, size);
+            List<Image> frames = Assets.turntableIfReady(art, look.kit().slug(), look.livery().hue(),
+                    look.livery().saturation());
+            if (frames != null) {
+                turning.put(bay, frames);
+            } else {
+                frames = turning.get(bay);
+            }
+            if (frames != null) {
+                Image frame = frames.get(ChassisArt.View.TURN.frameIndexAt(tick));
+                gc.drawImage(frame, centreX - size / 2, centreY - size / 2, size, size);
+            }
         } else {
+            turning.remove(bay);
             // The drawn hulls are flat art: they spin flat, decal and all.
             Sprite hull = look.chassis().pose(look.livery(), 2, false, false);
             Sprite kit = look.kit().overlay(2, false);

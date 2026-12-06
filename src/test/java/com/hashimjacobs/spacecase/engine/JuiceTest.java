@@ -150,4 +150,20 @@ class JuiceTest {
         }
         assertTrue(seen, "the special should come within twenty seconds");
     }
+
+    /**
+     * The screens between fights run tickScenery and never sweep(). Spent sparks used to stay in the
+     * list there, filling it to the cap, and every one was still drawn: on a Pi 5 the debrief ran at
+     * three frames a second after a fight that left a ship smoking.
+     */
+    @Test
+    void sparksBurnOutBetweenFightsWithoutASweep() {
+        World world = new World(GameMode.SOLO);
+        world.emit(Particle.Kind.ARC, 200, 200, 30, 3);
+        for (int i = 0; i < 120; i++) {
+            world.tickScenery();
+        }
+        assertTrue(world.particles().isEmpty(), "spent sparks leave without a fight tick");
+        assertTrue(world.explosions().isEmpty());
+    }
 }

@@ -2,7 +2,6 @@ package com.hashimjacobs.spacecase.prefs;
 
 import java.security.SecureRandom;
 import java.util.UUID;
-import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 
 /**
@@ -166,12 +165,9 @@ public final class Account {
     }
 
     private void flush() {
-        try {
-            store.flush();
-        } catch (BackingStoreException e) {
-            // Same bargain the rest of this package makes: a preference that will not write is not
-            // worth interrupting play over. A code that fails to persist is regenerated next run,
-            // which costs an upload rather than a campaign.
-        }
+        // Same bargain the rest of this package makes: a preference that will not write is not
+        // worth interrupting play over. A code that fails to persist is regenerated next run,
+        // which costs an upload rather than a campaign.
+        PrefsWriter.flush(store);
     }
 }
