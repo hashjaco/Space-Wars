@@ -1,5 +1,7 @@
 package com.hashimjacobs.spacecase.update;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +36,26 @@ class ManifestTest {
                 + "future-kind a b c d\n");
         assertTrue(manifest.entry("macos").isEmpty(), "a bad checksum is no entry");
         assertTrue(manifest.entry("linux").isEmpty(), "a file name with a path in it is no entry");
+    }
+
+    @Test
+    void notesAreKeptInOrderAndAreNeverDownloads() {
+        Manifest manifest = Manifest.parse("version 2.10\n"
+                + "note A bar while an update downloads\n"
+                + "note   Updates are signed  \n"
+                + "note three words " + SHA + "\n"
+                + "linux game.deb " + SHA + "\n");
+        assertEquals(List.of("A bar while an update downloads", "Updates are signed", "three words " + SHA),
+                manifest.notes());
+        assertTrue(manifest.entry("note").isEmpty(), "a note shaped like a download is still a note");
+        assertEquals("game.deb", manifest.entry("linux").orElseThrow().file());
+        assertTrue(Manifest.parse("version 2.10\n").notes().isEmpty());
+    }
+
+    @Test
+    void onlySoManyNotesAreKept() {
+        Manifest manifest = Manifest.parse("version 2.10\n" + "note another\n".repeat(40));
+        assertEquals(12, manifest.notes().size());
     }
 
     @Test

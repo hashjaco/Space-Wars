@@ -132,17 +132,49 @@ jobs:
           pattern: space-case-*
           merge-multiple: true
 
+      # Two files from the tag itself: the changelog, for the update list's notes, and Signed.java,
+      # for the public key that version of the game trusts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: src-tag
+          sparse-checkout: |
+            CHANGELOG.md
+            src/main/java/com/hashimjacobs/spacecase/update/Signed.java
+          sparse-checkout-cone-mode: false
+
       # What the game reads to update itself (src/main/java/.../update/Manifest.java): the version,
-      # then one line per download, naming the platform key the game looks itself up by, the file,
-      # and its SHA-256, which the game checks before installing anything.
+      # what is new, then one line per download, naming the platform key the game looks itself up
+      # by, the file, and its SHA-256, which the game checks before installing anything.
       - name: Write the update list
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # The bullets under this version's heading in CHANGELOG.md. "## 2.10" is the heading for
+          # the tag v2.10.0, as the pom says 2.10, so trailing ".0"s are dropped from both.
+          notes=""
+          if [ -f src-tag/CHANGELOG.md ]; then
+            notes=$(awk -v want="${TAG#v}" '
+              BEGIN { sub(/(\.0)+$/, "", want) }
+              /^## / { name = substr($0, 4); sub(/(\.0)+$/, "", name); on = (name == want); next }
+              on && /^- / { print substr($0, 3) }' src-tag/CHANGELOG.md)
+          fi
+          # A tag from before the changelog has none, and must still be rebuildable.
+          if [ -z "$notes" ]; then
+            echo "::warning::CHANGELOG.md has nothing under ## ${TAG#v}; the update screen will show no notes"
+          fi
+          # The update screen wraps a note, but it is a line, not a paragraph.
+          if printf '%s\n' "$notes" | grep -nE '.{111,}'; then
+            echo "::error::those CHANGELOG.md notes are over 110 characters"
+            exit 1
+          fi
           cd artifacts
           {
             echo "version ${TAG#v}"
+            if [ -n "$notes" ]; then
+              printf '%s\n' "$notes" | sed 's/^/note /'
+            fi
             for f in *; do
               case "$f" in
                 *-intel.dmg)       key=macos-intel ;;
@@ -158,6 +190,40 @@ jobs:
             done
           } > update.txt
           cat update.txt
+
+      # The game reads no update list it cannot verify (src/main/java/.../update/Signed.java), so a
+      # release without a signature would leave every player unable to update. Better no release.
+      - name: Sign the update list
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::the UPDATE_SIGNING_KEY secret is not set; refusing to publish an unsigned update list"
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+
+          # Signing with a key the game does not know would be the same as not signing. A tag from
+          # before Signed.java has no game that checks, and is signed all the same.
+          public=$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)
+          trusted=src-tag/src/main/java/com/hashimjacobs/spacecase/update/Signed.java
+          if [ -f "$trusted" ] && ! grep -qF "$public" "$trusted"; then
+            echo "::error::UPDATE_SIGNING_KEY is not a key that Signed.java at this tag trusts"
+            exit 1
+          fi
+
+          # Signed.open in the game takes every byte before the first trailing "signature" line as
+          # what was signed, so the line is appended only after the file is complete.
+          openssl dgst -sha256 -sign "$key" -out "$RUNNER_TEMP/update.sig" artifacts/update.txt
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/update-public.pem"
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/update-public.pem" \
+            -signature "$RUNNER_TEMP/update.sig" artifacts/update.txt
+          echo "signature $(base64 -w0 "$RUNNER_TEMP/update.sig")" >> artifacts/update.txt
+          tail -n 1 artifacts/update.txt
 
       - name: Attach installers and jars to the release
         uses: softprops/action-gh-release@v2
@@ -189,7 +255,7 @@ jobs:
             `sudo apt install ./spacecase_*_arm64.deb` (or `_amd64` on a PC). It appears under
             Games in the menu.
 
-            The builds are unsigned. macOS will refuse the first launch: right-click the app and
+            The installers are not code-signed for macOS or Windows. macOS will refuse the first launch: right-click the app and
             choose **Open**, then confirm. Windows may show a SmartScreen notice — **More info**,
             then **Run anyway**.
 

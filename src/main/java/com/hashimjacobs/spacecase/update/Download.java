@@ -15,7 +15,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
-import java.util.function.DoubleConsumer;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.hashimjacobs.spacecase.net.Http;
 
@@ -28,22 +31,40 @@ import com.hashimjacobs.spacecase.net.Http;
  */
 public final class Download {
 
-    /** How long to wait for the first byte. The body then takes as long as it takes. */
+    /** How long to wait for an answer to begin. The body then takes as long as it takes. */
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
+
+    /** Told as a file arrives. */
+    public interface Progress {
+        /** @param total the file's size in bytes, or -1 when the server gave no length */
+        void at(long done, long total);
+    }
 
     private Download() {
     }
 
-    /** The plain text at {@code url}, for {@code update.txt}. Follows GitHub's redirects. */
-    static String text(URI url) throws IOException {
+    /**
+     * The bytes at {@code url}, for {@code update.txt}. Follows GitHub's redirects. Bytes rather
+     * than text because the list's signature is over exactly what was served.
+     *
+     * @param limit the most it may be; a list is a few hundred bytes, and whatever answers with
+     *              far more is not one
+     */
+    static byte[] bytes(URI url, int limit) throws IOException {
         HttpClient http = client();
         try {
-            HttpResponse<String> response = http.send(HttpRequest.newBuilder(url).timeout(TIMEOUT).GET().build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
-                throw new IOException("the update list answered " + response.statusCode());
+            HttpResponse<InputStream> response = http.send(HttpRequest.newBuilder(url).timeout(TIMEOUT).GET().build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream in = response.body()) {
+                if (response.statusCode() != 200) {
+                    throw new IOException("the update list answered " + response.statusCode());
+                }
+                byte[] served = in.readNBytes(limit + 1);
+                if (served.length > limit) {
+                    throw new IOException("the update list is too large to be one");
+                }
+                return served;
             }
-            return response.body();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IOException("interrupted", interrupted);
@@ -55,16 +76,20 @@ public final class Download {
     /**
      * Downloads {@code url} to {@code target}, checking it against {@code sha256}.
      *
-     * @param progress told 0..1 as the file arrives, or -1 when the server gave no length
      * @throws IOException if it could not be fetched or is not the file the manifest names
      */
-    public static Path fetch(URI url, Path target, String sha256, DoubleConsumer progress) throws IOException {
+    public static Path fetch(URI url, Path target, String sha256, Progress progress) throws IOException {
+        return fetch(url, target, sha256, progress, TIMEOUT);
+    }
+
+    /** @param firstByte how long to wait for the download to begin; a test's is shorter */
+    static Path fetch(URI url, Path target, String sha256, Progress progress, Duration firstByte)
+            throws IOException {
         Files.createDirectories(target.toAbsolutePath().getParent());
         Path part = target.resolveSibling(target.getFileName() + ".part");
         HttpClient http = client();
         try {
-            HttpResponse<InputStream> response = http.send(HttpRequest.newBuilder(url).timeout(TIMEOUT).GET().build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response = begin(http, url, firstByte);
             if (response.statusCode() != 200) {
                 response.body().close();
                 throw new IOException("the download answered " + response.statusCode());
@@ -79,7 +104,7 @@ public final class Download {
                 while ((read = in.read(buffer)) >= 0) {
                     out.write(buffer, 0, read);
                     done += read;
-                    progress.accept(length > 0 ? Math.min(1.0, done / (double) length) : -1);
+                    progress.at(done, length > 0 ? length : -1);
                 }
             }
             String got = HexFormat.of().formatHex(digest.digest());
@@ -98,6 +123,32 @@ public final class Download {
             throw failed;
         } finally {
             Http.close(http);
+        }
+    }
+
+    /**
+     * Asks for {@code url} and waits only for the answer to start.
+     *
+     * Not {@link HttpRequest.Builder#timeout}: on a current JDK (seen on 27) that covers the body
+     * too, so twenty seconds meant for a server that never answers became twenty seconds to finish
+     * downloading the whole game, and an update on an ordinary connection ended part-way with
+     * "closed".
+     */
+    private static HttpResponse<InputStream> begin(HttpClient http, URI url, Duration firstByte)
+            throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<InputStream>> answer = http.sendAsync(
+                HttpRequest.newBuilder(url).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+        try {
+            return answer.get(firstByte.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException silent) {
+            answer.cancel(true);
+            throw new IOException("the download did not start", silent);
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            throw new IOException("the download could not be started", cause);
         }
     }
 
