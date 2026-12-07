@@ -304,4 +304,20 @@ class GarageSessionTest {
             session.handleKey(KeyCode.S);
         }
     }
+
+    @Test
+    void theNeighboursAreWhatOnePressEitherWayWouldShow() {
+        GarageSession session = solo(0);
+        assertTrue(session.neighbours(0).isEmpty(), "the tab strip tries nothing on");
+        for (int row = 0; row < 3; row++) {
+            session.handleKey(KeyCode.S);
+            List<GarageSession.Look> near = session.neighbours(0);
+            session.handleKey(KeyCode.D);
+            assertEquals(session.look(0), near.get(0));
+            session.handleKey(KeyCode.A);
+            session.handleKey(KeyCode.A);
+            assertEquals(session.look(0), near.get(1));
+            session.handleKey(KeyCode.D);
+        }
+    }
 }

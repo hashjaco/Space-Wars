@@ -1,5 +1,6 @@
 package com.hashimjacobs.spacecase.engine;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,9 @@ import com.hashimjacobs.spacecase.asset.Assets;
 import com.hashimjacobs.spacecase.asset.Baked;
 import com.hashimjacobs.spacecase.asset.ChassisArt;
 import com.hashimjacobs.spacecase.asset.Sprite;
+import com.hashimjacobs.spacecase.asset.Turntables;
 import com.hashimjacobs.spacecase.garage.GarageSession;
+import com.hashimjacobs.spacecase.garage.Livery;
 import com.hashimjacobs.spacecase.garage.Upgrade;
 import com.hashimjacobs.spacecase.ui.Pill;
 
@@ -88,16 +91,122 @@ final class GarageOverlay {
         this.gc = gc;
     }
 
+    /** Everything a bay draws but its turning hull; while none of it changes, only the hull is redrawn. */
+    record BayState(String pilot, int credits, GarageSession.Tab tab, int cursor,
+                            List<GarageSession.Row> rows, String message, boolean done, GarageSession.Look look) {
+    }
+
     /**
-     * @param tick the phase's own tick count, not a per-draw counter -- draws happen once per
-     *             display refresh while the simulation steps at a fixed rate, so accumulating here
-     *             would spin the ship twice as fast on a 120 Hz monitor
+     * What the canvas shows. {@code under} is whatever else the caller draws with the garage.
+     * The session by identity: a new one is a new garage however alike its bays.
      */
-    void draw(GarageSession session, int tick) {
-        // The hangar over the frozen level, lightly veiled so the counters and text sit forward of it.
-        gc.drawImage(Assets.image(Sprite.GARAGE_BAY), 0, 0, GameConfig.WIDTH, GameConfig.HEIGHT);
+    record Shown(GarageSession session, double wing, Object under, List<BayState> bays) {
+
+        static Shown of(GarageSession session, double wing, Object under) {
+            List<BayState> bays = new ArrayList<>(session.bayCount());
+            for (int bay = 0; bay < session.bayCount(); bay++) {
+                bays.add(new BayState(session.pilotName(bay), session.credits(bay), session.tab(bay),
+                        session.cursor(bay), session.rows(bay), session.message(bay), session.done(bay),
+                        session.look(bay)));
+            }
+            return new Shown(session, wing, under, bays);
+        }
+
+        boolean same(Shown other) {
+            return other != null && session == other.session && wing == other.wing
+                    && under.equals(other.under) && bays.equals(other.bays);
+        }
+    }
+
+    private Shown shown;
+    private List<Turntables.Turntable> tables = List.of();
+
+    /** Forgets what is on the canvas, so the next draw is a whole one: it was resized, or drawn over. */
+    void invalidate() {
+        shown = null;
+    }
+
+    /**
+     * Draws what has changed since the last draw. The canvas keeps its pixels, and all that moves in
+     * a garage is the hulls: the hangar, panels and text are drawn when a pilot does something, and
+     * in between only each hull's own square is, when it turns a frame.
+     *
+     * @param tick  the phase's own tick count, not a per-draw counter -- draws happen once per
+     *              display refresh while the simulation steps at a fixed rate, so accumulating here
+     *              would spin the ship twice as fast on a 120 Hz monitor
+     * @param wing  how far the arena reaches past the hangar either side
+     * @param under anything else on the canvas; a change in it is a whole draw
+     * @return whether that was a whole draw, over anything that had been drawn on top
+     */
+    boolean draw(GarageSession session, int tick, double wing, Object under) {
+        int bays = session.bayCount();
+        Shown now = Shown.of(session, wing, under);
+        boolean whole = !now.same(shown);
+        if (shown == null || shown.session() != session) {
+            onPad.clear();
+        }
+        if (whole) {
+            wantLooks(session, tick);
+        }
+        for (int bay = 0; bay < bays; bay++) {
+            boolean turned = turn(bay, now.bays().get(bay).look(), tick);
+            if (turned && !whole) {
+                double size = showcaseSize(bayWidth(bays), bays > 1);
+                double left = padCentreX(bay, bays) - size / 2, top = PAD_CENTRE_Y - size / 2;
+                gc.save();
+                gc.beginPath();
+                gc.rect(left, top, size, size);
+                gc.clip();
+                drawHangar(wing);
+                drawShowcase(bay, now.bays().get(bay).look(), padCentreX(bay, bays), PAD_CENTRE_Y, size, tick);
+                gc.restore();
+            }
+        }
+        if (whole) {
+            shown = now;
+            drawWhole(session, tick, wing);
+        }
+        return whole;
+    }
+
+    private void wantLooks(GarageSession session, int tick) {
+        List<Turntables.Model> onShow = new ArrayList<>(), near = new ArrayList<>();
+        tableOf.clear();
+        for (int bay = 0; bay < session.bayCount(); bay++) {
+            Turntables.Model model = model(session.look(bay));
+            if (model != null) {
+                tableOf.put(bay, onShow.size());
+                onShow.add(model);
+            }
+            for (GarageSession.Look next : session.neighbours(bay)) {
+                if (model(next) != null) {
+                    near.add(model(next));
+                }
+            }
+        }
+        tables = Turntables.want(onShow, near, ChassisArt.View.TURN.frameIndexAt(tick));
+    }
+
+    /** The look's turntable model, or null for a hull that is only drawn flat. */
+    private static Turntables.Model model(GarageSession.Look look) {
+        ChassisArt art = ChassisArt.named(look.chassis().name());
+        return art == null ? null : new Turntables.Model(art, look.kit().slug());
+    }
+
+    /** The hangar, mirrored out to the edges of an arena wider than it, under a light veil. */
+    private void drawHangar(double wing) {
+        Image hangar = Assets.image(Sprite.GARAGE_BAY);
+        gc.drawImage(hangar, 0, 0, GameConfig.WIDTH, GameConfig.HEIGHT);
+        if (wing > 0) {
+            gc.drawImage(hangar, 0, 0, -GameConfig.WIDTH, GameConfig.HEIGHT);
+            gc.drawImage(hangar, 2 * GameConfig.WIDTH, 0, -GameConfig.WIDTH, GameConfig.HEIGHT);
+        }
         gc.setFill(Tokens.veil(0.35));
-        gc.fillRect(0, 0, GameConfig.WIDTH, GameConfig.HEIGHT);
+        gc.fillRect(-wing, 0, GameConfig.WIDTH + 2 * wing, GameConfig.HEIGHT);
+    }
+
+    private void drawWhole(GarageSession session, int tick, double wing) {
+        drawHangar(wing);
 
         gc.setTextBaseline(VPos.TOP);
         gc.setTextAlign(TextAlignment.CENTER);
@@ -113,6 +222,15 @@ final class GarageOverlay {
         for (int bay = 0; bay < bays; bay++) {
             drawBay(session, bay, MARGIN + bay * (bayWidth(bays) + BAY_GAP), bayWidth(bays), bays > 1, tick);
         }
+    }
+
+    /** The pad stands a little above the middle of the ship column: everything left of the sidebar. */
+    private static final double PAD_CENTRE_Y =
+            SIDEBAR_TOP + (GameConfig.HEIGHT - SIDEBAR_TOP - SIDEBAR_BOTTOM_GAP) * 0.42;
+
+    private static double padCentreX(int bay, int bays) {
+        double width = bayWidth(bays);
+        return MARGIN + bay * (width + BAY_GAP) + (width - (bays > 1 ? SIDEBAR_NARROW : SIDEBAR_WIDE)) / 2;
     }
 
     private static double bayWidth(int bays) {
@@ -139,9 +257,8 @@ final class GarageOverlay {
         double top = SIDEBAR_TOP;
         double height = GameConfig.HEIGHT - SIDEBAR_TOP - SIDEBAR_BOTTOM_GAP;
 
-        // The ship column: everything left of the sidebar, the pad a little above its middle.
-        double size = showcaseSize(width, narrow);
-        drawShowcase(bay, session.look(bay), x + (sideX - x) / 2, top + height * 0.42, size, tick);
+        drawShowcase(bay, session.look(bay), padCentreX(bay, session.bayCount()), PAD_CENTRE_Y,
+                showcaseSize(width, narrow), tick);
 
         // Every rounded box here goes through Pill, every rule is a thin rect and the pad is drawn
         // once: on the Pi each shape filled or stroked on the canvas is a mask uploaded on its own,
@@ -233,18 +350,62 @@ final class GarageOverlay {
         gc.fillRect(x0, y - 0.5, x1 - x0, 1);
     }
 
-    /**
-     * What each bay's pad last turned, kept while the look under the cursor is still being painted
-     * off the FX thread: browsing paint shows the old hull a moment longer rather than freezing.
-     */
-    private final Map<Integer, List<Image>> turning = new HashMap<>();
+    /** What stands on a pad: a hull in a livery, turned to a frame, and the image of that. */
+    private record OnPad(Turntables.Turntable table, Livery livery, int index, Image image) {
+    }
 
-    /** Starts painting a loadout's turntable before its garage opens, so the pad is not empty at first. */
-    static void warm(com.hashimjacobs.spacecase.garage.Loadout loadout) {
-        ChassisArt art = ChassisArt.named(loadout.chassis().name());
-        if (art != null) {
-            Assets.warmTurntable(art, loadout.kit().slug(), loadout.livery().hue(), loadout.livery().saturation());
+    private final Map<Integer, OnPad> onPad = new HashMap<>();
+    private final Map<Integer, Turntables.Pad> pads = new HashMap<>();
+    /** Which of {@link #tables} a bay turns; none for a hull that is only drawn flat. */
+    private final Map<Integer, Integer> tableOf = new HashMap<>();
+
+    /**
+     * Turns a bay's pad to this tick's frame. While a hull just browsed to has no frame decoded yet
+     * the last one goes on turning, rather than the pad freezing or standing empty.
+     *
+     * @return whether the pad shows something it did not before
+     */
+    private boolean turn(int bay, GarageSession.Look look, int tick) {
+        Integer at = tableOf.get(bay);
+        if (at == null) {
+            onPad.remove(bay);
+            return true;    // the flat hulls spin every tick
         }
+        int index = ChassisArt.View.TURN.frameIndexAt(tick);
+        OnPad before = onPad.get(bay);
+        boolean turned = show(bay, tables.get(at), look.livery(), index)
+                || before != null && show(bay, before.table(), before.livery(), index);
+        timeLook(bay, look, onPad.containsKey(bay) && onPad.get(bay).table() == tables.get(at)
+                && onPad.get(bay).livery() == look.livery());
+        return turned && onPad.get(bay) != before;
+    }
+
+    /** Puts a frame on the pad, unless it is there already. False if it is still to be decoded. */
+    private boolean show(int bay, Turntables.Turntable table, Livery livery, int index) {
+        OnPad now = onPad.get(bay);
+        if (now != null && now.table() == table && now.livery() == livery && now.index() == index) {
+            return true;
+        }
+        Image image = pads.computeIfAbsent(bay, missing -> new Turntables.Pad())
+                .show(table, index, livery.hue(), livery.saturation());
+        if (image == null) {
+            return false;
+        }
+        onPad.put(bay, new OnPad(table, livery, index, image));
+        return true;
+    }
+
+    /** Starts decoding the crew's turntables before their garage opens, so no pad is empty at first. */
+    static void warm(List<com.hashimjacobs.spacecase.garage.Loadout> loadouts) {
+        List<Turntables.Model> looks = new ArrayList<>();
+        for (com.hashimjacobs.spacecase.garage.Loadout loadout : loadouts) {
+            Turntables.Model look = model(
+                    new GarageSession.Look(loadout.chassis(), loadout.livery(), loadout.kit(), true));
+            if (look != null) {
+                looks.add(look);
+            }
+        }
+        Turntables.want(looks, List.of(), 0);
     }
 
     private void drawShowcase(int bay, GarageSession.Look look, double centreX, double centreY, double size, int tick) {
@@ -257,21 +418,12 @@ final class GarageOverlay {
         gc.restore();
         gc.drawImage(pad.ring, padX, padY, pad.width, pad.height);
 
-        ChassisArt art = ChassisArt.named(look.chassis().name());
-        if (art != null) {
-            List<Image> frames = Assets.turntableIfReady(art, look.kit().slug(), look.livery().hue(),
-                    look.livery().saturation());
-            if (frames != null) {
-                turning.put(bay, frames);
-            } else {
-                frames = turning.get(bay);
-            }
-            if (frames != null) {
-                Image frame = frames.get(ChassisArt.View.TURN.frameIndexAt(tick));
-                gc.drawImage(frame, centreX - size / 2, centreY - size / 2, size, size);
+        if (tableOf.containsKey(bay)) {
+            OnPad hull = onPad.get(bay);
+            if (hull != null) {
+                gc.drawImage(hull.image(), centreX - size / 2, centreY - size / 2, size, size);
             }
         } else {
-            turning.remove(bay);
             // The drawn hulls are flat art: they spin flat, decal and all.
             Sprite hull = look.chassis().pose(look.livery(), 2, false, false);
             Sprite kit = look.kit().overlay(2, false);
@@ -287,10 +439,31 @@ final class GarageOverlay {
         }
 
         if (!look.owned()) {
+            gc.setTextBaseline(VPos.TOP);
             gc.setTextAlign(TextAlignment.CENTER);
             gc.setFont(promptFont);
             gc.setFill(Tokens.DANGER_SOFT);
             gc.fillText("PREVIEW", centreX, centreY + size * 0.46);
+        }
+    }
+
+    /** The garage bench's other number: what each bay last asked to see, and when, until it is on the pad. */
+    private final Map<Integer, GarageSession.Look> timed = new HashMap<>();
+    private final Map<Integer, Long> wantedAt = new HashMap<>();
+
+    private void timeLook(int bay, GarageSession.Look look, boolean ready) {
+        if (GameLoop.devBench == null) {
+            return;
+        }
+        if (!look.equals(timed.put(bay, look))) {
+            if (wantedAt.containsKey(bay)) {
+                System.err.println("[look] never shown");
+            }
+            wantedAt.put(bay, System.nanoTime());
+        }
+        if (ready && wantedAt.containsKey(bay)) {
+            System.err.printf("[look] %.0f ms %s %s %s%n", (System.nanoTime() - wantedAt.remove(bay)) / 1e6,
+                    look.chassis(), look.livery(), look.kit());
         }
     }
 

@@ -36,10 +36,14 @@ public final class HullPaint {
         double squash = 1 - 0.18 * Math.abs(lean);
         int cx = width / 2;
         float[] hsb = new float[3];
+        // The frames are 256-colour art, so the same few colours come round thousands of times and
+        // the trip through HSB is most of the work: remember the last answer for each slot. Colours
+        // are kept opaque, so an empty slot (0) matches none.
+        int[] seen = new int[REMEMBERED], answer = new int[REMEMBERED];
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
                 // A roll seen from above is a horizontal squash about the spine.
-                int sx = (int) Math.round(cx + (x - cx) / squash);
+                int sx = lean == 0 ? x : (int) Math.round(cx + (x - cx) / squash);
                 if (sx < 0 || sx >= width) {
                     continue;
                 }
@@ -49,12 +53,14 @@ public final class HullPaint {
                     continue;
                 }
                 int r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
-                rgbToHsb(r, g, b, hsb);
-                if (hsb[1] > 0.15f && Math.abs(hsb[0] - GREEN) < BAND) {
-                    float h = ((hsb[0] - GREEN + hue) % 1 + 1) % 1;
-                    int rgb = hsbToRgb(h, Math.min(1f, hsb[1] * saturation), hsb[2]);
-                    r = (rgb >> 16) & 0xff; g = (rgb >> 8) & 0xff; b = rgb & 0xff;
+                int colour = p | 0xff000000;
+                int slot = (colour * 0x9E3779B9) >>> (32 - REMEMBERED_BITS);
+                if (seen[slot] != colour) {
+                    seen[slot] = colour;
+                    answer[slot] = repaint(r, g, b, hue, saturation, hsb);
                 }
+                int rgb = answer[slot];
+                r = (rgb >> 16) & 0xff; g = (rgb >> 8) & 0xff; b = rgb & 0xff;
                 // The wing dipping away from the light darkens toward its tip.
                 int toward = lean > 0 ? cx - x : x - cx;
                 if (lean != 0 && toward > 0) {
@@ -68,6 +74,18 @@ public final class HullPaint {
             }
         }
         return side && pose != 2 ? pitch(out, width, height, (pose - 2) * PITCH_PER_LEAN) : out;
+    }
+
+    private static final int REMEMBERED_BITS = 11, REMEMBERED = 1 << REMEMBERED_BITS;
+
+    /** One colour in the livery: green paint turned to {@code hue}, anything else as it was. */
+    static int repaint(int r, int g, int b, float hue, float saturation, float[] hsb) {
+        rgbToHsb(r, g, b, hsb);
+        if (hsb[1] > 0.15f && Math.abs(hsb[0] - GREEN) < BAND) {
+            float h = ((hsb[0] - GREEN + hue) % 1 + 1) % 1;
+            return hsbToRgb(h, Math.min(1f, hsb[1] * saturation), hsb[2]);
+        }
+        return (r << 16) | (g << 8) | b;
     }
 
     /**
