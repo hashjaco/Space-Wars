@@ -30,7 +30,7 @@ public enum ChassisArt {
 
     /** Which camera a loop was rendered from, how many frames it has and how fast it plays. */
     public enum View {
-        TOP(16, 5), SIDE(16, 5), TURN(36, 6);
+        TOP(16, 5), SIDE(16, 5), TURN(36, 4);
 
         private final int frameCount;
         private final int ticksPerFrame;

@@ -202,10 +202,11 @@ public final class GameLoop {
     /** Dev only ({@code --garage}): the run opens in the garage, for looking at the bays. */
     public static boolean devGarage;
     /**
-     * Dev only ({@code --bench=debrief|garage|flow[,coop]}): opens on that screen and drives it --
-     * the garage browses paint jobs on its own; {@code flow} fights a flagship for ten seconds, clears
-     * the level, reads the debrief and shops, which is the path that matters. Logs the worst frame
-     * of each second to stderr and quits after {@link #BENCH_SECONDS}. For measuring the screens
+     * Dev only ({@code --bench=debrief|garage|flow[,coop][,level=N][,fullscreen]}): opens on that
+     * screen and drives it -- the garage goes through every hull, paint, kit and tab on its own;
+     * {@code flow} fights a flagship for ten seconds, clears
+     * the level, reads the debrief and shops, which is the path that matters. Logs the frame
+     * rate and worst frame of each second, and how long a new look took to reach the pad, to stderr and quits after {@link #BENCH_SECONDS}. For measuring the screens
      * between levels on a small board, where nobody can hold a key and read a meter.
      *
      * No checkpoint is written, but {@code flow} clears a level and pays for it like any clear:
@@ -213,7 +214,10 @@ public final class GameLoop {
      */
     public static String devBench;
     private static final int BENCH_SECONDS = 40;
-    /** Every pilot's paint browse in the garage bench, one press per this many ticks. */
+    /** The garage bench's presses, one per {@link #BENCH_BROWSE_TICKS}: each look row in full, then the tabs. */
+    private static final String BENCH_KEYS = "DRRRRDRRRRRRDRRRRUUURRRR";
+    private int framesThisSecond;
+    /** One press per this many ticks. */
     private static final int BENCH_BROWSE_TICKS = 20;
     /** The flow bench: this long fighting its flagship, then cleared; this long reading the debrief. */
     private static final int BENCH_FIGHT_TICKS = 600, BENCH_DEBRIEF_TICKS = 420;
@@ -390,15 +394,18 @@ public final class GameLoop {
         phaseTicks = 0;
     }
 
-    /** The garage bench presses keys the way a pilot would: down to the paint row, then right, again and again. */
+    /** The garage bench presses keys the way a pilot would, round and round {@link #BENCH_KEYS}. */
     private void driveBenchGarage() {
         if (garage == null || !("garage".equals(devBench) || "flow".equals(devBench))) {
             return;
         }
         for (ShipController controller : controllers) {
             PlayerControls keys = controller.controls();
-            KeyCode press = phaseTicks == 10 || phaseTicks == 12 ? first(keys.down())
-                    : phaseTicks > 20 && phaseTicks % BENCH_BROWSE_TICKS == 0 ? first(keys.right()) : null;
+            if (phaseTicks % BENCH_BROWSE_TICKS != 0) {
+                return;
+            }
+            char key = BENCH_KEYS.charAt((phaseTicks / BENCH_BROWSE_TICKS - 1) % BENCH_KEYS.length());
+            KeyCode press = first(key == 'D' ? keys.down() : key == 'U' ? keys.up() : keys.right());
             if (press != null) {
                 garage.handleKey(press);
             }
@@ -631,10 +638,15 @@ public final class GameLoop {
             }
             step();
         }
+        String link = netStatus.get();
+        // The garage redraws only what changed, so what lies over it is drawn when it is drawn whole.
+        boolean drawOver = true;
         if (phase == Phase.ON_FOOT) {
             renderer.drawOnFoot(onFoot);
         } else if (phase == Phase.GARAGE) {
-            renderer.drawUnderGarage(world, director);
+            // The banner is translucent and crosses the pads, so while it is up everything is redrawn.
+            drawOver = renderer.drawGarage(director.level(), garage, phaseTicks, link != null ? null
+                    : List.of(showFrameMeter, showFrameMeter ? shownMs : 0.0, sounds.isMuted()));
         } else if (phase == Phase.DEBRIEF) {
             renderer.drawUnderDebrief(world, director);
         } else {
@@ -647,13 +659,14 @@ public final class GameLoop {
             case DEBRIEF -> renderer.drawDebrief(director.level(), debriefs, standings, debriefClock(), debriefArmed,
                     challengesMet, challengesNew, saves == null || endless || world.mode() == GameMode.BATTLE
                             ? -1 : saves.challenges(director.level()), helperBonus);
-            case GARAGE -> renderer.drawGarage(garage, phaseTicks);
             case WARP -> renderer.drawWarpVeil(warpOpacity());
             default -> {
             }
         }
         trackFrame(frameNanos, steps);
-        String link = netStatus.get();
+        if (!drawOver) {
+            return;
+        }
         if (link != null) {
             renderer.drawNetBanner(link);
         }
@@ -682,11 +695,13 @@ public final class GameLoop {
             }
         }
         lastFrameNanos = frameNanos;
+        framesThisSecond++;
 
         if (frameNanos - meterWindowStart >= METER_WINDOW_NANOS) {
             if (devBench != null && meterWindowStart != 0) {
                 benchSeconds++;
-                System.err.printf("[bench] %s worst %.1f ms (%d steps) particles %d explosions %d%s%n", phase, worstMs, worstSteps,
+                System.err.printf("[bench] %s %d fps worst %.1f ms (%d steps) particles %d explosions %d%s%n", phase,
+                        framesThisSecond, worstMs, worstSteps,
                         world.particles().size(), world.explosions().size(),
                         garage == null ? "" : "  " + garage.look(0).livery() + "/" + garage.look(0).chassis());
                 if (benchSeconds >= BENCH_SECONDS) {
@@ -697,6 +712,7 @@ public final class GameLoop {
             shownSteps = worstSteps;
             worstMs = 0;
             worstSteps = 0;
+            framesThisSecond = 0;
             meterWindowStart = frameNanos;
         }
 
@@ -934,11 +950,13 @@ public final class GameLoop {
         world.tickScenery();
         if (phaseTicks == 1) {
             // Each bay's turntable paints off the FX thread while the pilots read their report.
+            List<Loadout> crew = new ArrayList<>();
             for (PlayerShip player : world.players()) {
                 if (!player.isOut() && isLocal(player)) {
-                    GarageOverlay.warm(player.loadout());
+                    crew.add(player.loadout());
                 }
             }
+            GarageOverlay.warm(crew);
         } else if (phaseTicks == 25) {
             int bays = 0;
             for (PlayerShip player : world.players()) {

@@ -390,6 +390,30 @@ public final class GarageSession {
         return new Look(chassis, livery, kit, owned);
     }
 
+    /** The looks one press left and right of {@link #look}, to have ready; none off the look rows. */
+    public List<Look> neighbours(int index) {
+        Bay bay = bays.get(index);
+        Look now = look(index);
+        List<Look> near = new ArrayList<>(2);
+        for (int step = 1; step >= -1; step -= 2) {
+            Chassis chassis = now.chassis();
+            Livery livery = now.livery();
+            Kit kit = now.kit();
+            if (bay.slot() == Slot.CHASSIS) {
+                chassis = Chassis.values()[Math.floorMod(bay.chassisBrowse + step, Chassis.values().length)];
+            } else if (bay.slot() == Slot.LIVERY) {
+                livery = Livery.values()[Math.floorMod(bay.liveryBrowse + step, Livery.values().length)];
+            } else if (bay.slot() == Slot.KIT) {
+                kit = Kit.values()[Math.floorMod(bay.kitBrowse + step, Kit.values().length)];
+            } else {
+                return near;
+            }
+            near.add(new Look(chassis, livery, kit,
+                    bay.loadout.owns(chassis) && bay.loadout.owns(livery) && bay.loadout.owns(kit)));
+        }
+        return near;
+    }
+
     /** Index into {@link #rows} of the row under the cursor, or -1 while it is on the tab strip. */
     public int cursor(int bay) {
         return bays.get(bay).position - 1;

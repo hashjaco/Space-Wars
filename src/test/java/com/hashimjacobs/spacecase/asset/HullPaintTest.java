@@ -87,4 +87,24 @@ class HullPaintTest {
             }
         }
     }
+
+    /** Colours are remembered between pixels; far more of them than it has room for must still each come out right. */
+    @Test
+    void rememberingColoursChangesNoPixel() {
+        java.util.Random random = new java.util.Random(7);
+        int[] in = new int[256 * 256];
+        for (int i = 0; i < in.length; i++) {
+            // Runs of a few colours, as in the art, broken by arbitrary ones; every alpha.
+            in[i] = i % 3 == 0 ? random.nextInt() : (random.nextInt(256) << 24) | (GREEN + i % 7 & 0xffffff);
+        }
+        in[0] = 0xff000000;
+        for (float hue : new float[] {HullPaint.GREEN, 0.98f, 0.6f}) {
+            int[] out = HullPaint.derive(in, 256, 256, hue, 0.8f, 2, false, false);
+            for (int i = 0; i < in.length; i++) {
+                int p = in[i], alpha = p >>> 24;
+                int alone = HullPaint.repaint((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff, hue, 0.8f, new float[3]);
+                assertEquals(alpha == 0 ? 0 : (alpha << 24) | (alone & 0xffffff), out[i], "pixel " + i);
+            }
+        }
+    }
 }

@@ -94,16 +94,22 @@ public final class Main extends Application {
         // --garage: solo, opening in the garage. Both for looking at art, like --onfoot.
         String level = getParameters().getRaw().stream().filter(a -> a.startsWith("--level=")).findFirst().orElse(null);
         boolean garage = getParameters().getRaw().contains("--garage");
-        // --bench=debrief|garage|flow[,coop]: that screen (or a level clear through both), driven on
+        // --bench=debrief|garage|flow[,coop][,level=N][,fullscreen]: that screen (or a level clear through both), driven on
         // its own, worst frame per second to stderr. See GameLoop.devBench.
         String bench = getParameters().getRaw().stream().filter(a -> a.startsWith("--bench=")).findFirst().orElse(null);
         if (bench != null) {
-            String[] spec = bench.substring("--bench=".length()).split(",");
-            GameLoop.devBench = spec[0];
-            GameMode mode = spec.length > 1 && spec[1].equals("coop") ? GameMode.COOP : GameMode.SOLO;
+            java.util.List<String> spec = java.util.List.of(bench.substring("--bench=".length()).split(","));
+            GameLoop.devBench = spec.get(0);
+            boolean flow = spec.get(0).equals("flow");
+            GameMode mode = spec.contains("coop") ? GameMode.COOP : GameMode.SOLO;
+            int number = spec.stream().filter(a -> a.startsWith("level="))
+                    .mapToInt(a -> Integer.parseInt(a.substring("level=".length()))).findFirst().orElse(flow ? 5 : 1);
+            if (spec.contains("fullscreen")) {
+                settings.setWindowHeight(Settings.FULLSCREEN);
+            }
             // The flow bench fights level 5's flagship, clears it, reads the debrief and shops.
-            com.hashimjacobs.spacecase.engine.SpawnDirector.devBossNow = spec[0].equals("flow");
-            router.startGame(mode, SaveSlot.forReplay(mode, Level.values()[spec[0].equals("flow") ? 4 : 0]));
+            com.hashimjacobs.spacecase.engine.SpawnDirector.devBossNow = flow;
+            router.startGame(mode, SaveSlot.forReplay(mode, Level.values()[number - 1]));
         } else if (level != null || garage) {
             String[] spec = level == null ? new String[] {"1"} : level.substring("--level=".length()).split(",");
             com.hashimjacobs.spacecase.engine.SpawnDirector.devBossNow = spec.length > 1 && spec[1].equals("boss");

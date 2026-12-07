@@ -275,6 +275,7 @@ public final class Renderer {
         this.side = this.bars == null ? 0 : side;
         this.band = this.bars == null ? 0 : band;
         hud.setBars(this.side > 0 ? this.bars : null, this.side);
+        garageBars = null;      // resizing a canvas wipes it
     }
 
     /** The width of the arena being drawn, in arena units, for whoever sizes the canvas. */
@@ -362,21 +363,6 @@ public final class Renderer {
         } finally {
             gc = arena;
         }
-    }
-
-    /**
-     * What goes under the garage. Its hangar is opaque and as wide as a top-down arena, so there
-     * the frozen level would be drawn only to be painted over -- on the Pi, most of a frame -- and
-     * just the bars are drawn. A side-view arena is wider than the hangar and shows either side
-     * of it, so that is drawn whole.
-     */
-    public void drawUnderGarage(World world, SpawnDirector director) {
-        if (director.level().orientation().arenaWidth() > GameConfig.WIDTH) {
-            draw(world, director);
-            return;
-        }
-        arena(director.level().orientation().arenaWidth());
-        drawBars(director.level(), world.tick());
     }
 
     /**
@@ -582,9 +568,33 @@ public final class Renderer {
         });
     }
 
-    /** The between-levels garage, over a frozen world. */
-    public void drawGarage(GarageSession session, int tick) {
-        centered(() -> garageOverlay.draw(session, tick));
+    /** What the bars around the garage were last drawn for; null once they need drawing again. */
+    private Object garageBars;
+
+    /**
+     * The between-levels garage. Nothing of the level is drawn: the hangar is opaque and reaches the
+     * arena's edges, and the bars past them hold still. Only what changed is drawn at all; see
+     * {@link GarageOverlay#draw}.
+     *
+     * @param over what the caller will draw over it, compared by equals; null if that must be redrawn
+     *             every frame, and the garage under it
+     * @return whether the garage was drawn whole, and so whatever goes over it needs drawing again
+     */
+    public boolean drawGarage(Level level, GarageSession session, int tick, Object over) {
+        arena(level.orientation().arenaWidth());
+        List<Object> around = List.of(System.identityHashCode(session), settings.mirroredSides());
+        if (!around.equals(garageBars)) {
+            drawBars(level, 0);
+            garageBars = around;
+            garageOverlay.invalidate();
+        }
+        if (over == null) {
+            garageOverlay.invalidate();
+        }
+        double wing = (arenaW - GameConfig.WIDTH) / 2;
+        boolean[] whole = new boolean[1];
+        centered(() -> whole[0] = garageOverlay.draw(session, tick, wing, over == null ? "" : over));
+        return whole[0];
     }
 
     /** Blackout during the warp, at the given 0..1 opacity. */
