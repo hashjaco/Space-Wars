@@ -6,8 +6,9 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.PublicKey;
+import java.util.List;
 import java.util.Optional;
-import java.util.function.DoubleConsumer;
 import java.util.function.Supplier;
 
 import com.hashimjacobs.spacecase.GameVersion;
@@ -22,8 +23,15 @@ import com.hashimjacobs.spacecase.GameVersion;
  *
  * Releases are found through {@code update.txt}, which the release workflow attaches to every
  * release. {@code releases/latest/download/} is GitHub's own redirect to the newest release that is
- * not a draft or pre-release, so this needs no API, no token and no JSON. {@code -Dspacecase.updateUrl}
- * points it somewhere else, such as a local server for testing.
+ * not a draft or pre-release, so this needs no API, no token and no JSON. The list is signed, and
+ * one that {@link Signed} cannot verify is no offer at all.
+ *
+ * {@code -Dspacecase.updateUrl} points it somewhere else, such as a local server for testing. The
+ * list there must be signed too; {@code -Dspacecase.updateKey} names the public key to check it
+ * against, and counts only alongside {@code updateUrl}. Neither is a way round the signature for
+ * anyone who could not already run whatever they liked: both are arguments to this very process.
+ *
+ * A git checkout reads no list. What it trusts is the remote it pulls from.
  */
 public final class Updates {
 
@@ -36,6 +44,9 @@ public final class Updates {
     /** The Android build's private folder, from a class compiled only into that build. */
     private static final String ANDROID_FOLDER = "com.hashimjacobs.spacecase.AttachUpdateFolder";
 
+    /** Far more than a list of every platform and a dozen notes comes to. */
+    private static final int LIST_LIMIT = 64 * 1024;
+
     /** What the Android side watches for; see {@code TvActivity}. */
     private static final String APK = "SpaceCase.apk";
 
@@ -44,14 +55,17 @@ public final class Updates {
         private final String headline;
         private final String detail;
         private final String whyNot;
+        private final List<String> notes;
         private final Manifest.Entry entry;
         private final URI url;
         private volatile Path prepared;
 
-        private Offer(String headline, String detail, String whyNot, Manifest.Entry entry, URI url) {
+        private Offer(String headline, String detail, String whyNot, List<String> notes,
+                      Manifest.Entry entry, URI url) {
             this.headline = headline;
             this.detail = detail;
             this.whyNot = whyNot;
+            this.notes = notes;
             this.entry = entry;
             this.url = url;
         }
@@ -64,6 +78,11 @@ public final class Updates {
         /** A second line: what to expect, or the newest commit's subject. */
         public String detail() {
             return detail;
+        }
+
+        /** What is new in it, one line each; empty for a checkout, whose detail is its newest commit. */
+        public List<String> notes() {
+            return notes;
         }
 
         /** Whether this machine can install it from the game. */
@@ -84,15 +103,18 @@ public final class Updates {
 
     private final Installation installation;
     private final URI list;
+    /** Whose signature the list must carry, or null for the keys this build was published with. */
+    private final List<PublicKey> keys;
     private volatile Offer known;
 
     public Updates() {
-        this(Installation.current(), listUrl());
+        this(Installation.current(), listUrl(), null);
     }
 
-    Updates(Installation installation, URI list) {
+    Updates(Installation installation, URI list, List<PublicKey> keys) {
         this.installation = installation;
         this.list = list;
+        this.keys = keys;
     }
 
     public Installation installation() {
@@ -122,13 +144,13 @@ public final class Updates {
             return null;
         }
         String changes = behind.commits() == 1 ? "1 new change" : behind.commits() + " new changes";
-        return new Offer("Update: " + changes, behind.newest(), null, null, null);
+        return new Offer("Update: " + changes, behind.newest(), null, List.of(), null, null);
     }
 
     private Offer checkRelease() throws IOException {
         Manifest manifest;
         try {
-            manifest = Manifest.parse(Download.text(list));
+            manifest = Manifest.parse(Signed.open(Download.bytes(list, LIST_LIMIT), keys != null ? keys : keys()));
         } catch (IllegalArgumentException unreadable) {
             throw new IOException("the update list could not be read");
         }
@@ -139,25 +161,26 @@ public final class Updates {
         Optional<Manifest.Entry> entry = manifest.entry(installation.platform());
         if (installation.kind() == Installation.Kind.UNKNOWN || entry.isEmpty()) {
             return new Offer(headline, "from " + RELEASE_PAGE, "Space Case " + manifest.version()
-                    + " has no download this copy can install itself. Get it from " + RELEASE_PAGE + ".", null, null);
+                    + " has no download this copy can install itself. Get it from " + RELEASE_PAGE + ".",
+                    manifest.notes(), null, null);
         }
         String detail = installation.kind() == Installation.Kind.ANDROID
                 ? "download, then Android asks to install"
                 : "download, install and restart";
-        return new Offer(headline, detail, null, entry.get(), list.resolve(entry.get().file()));
+        return new Offer(headline, detail, null, manifest.notes(), entry.get(), list.resolve(entry.get().file()));
     }
 
     /**
      * Gets the offer onto this machine: the verified download, or the pull for a checkout.
      *
-     * @param progress 0..1 as a download arrives, -1 when its size is unknown
+     * @param progress bytes so far and in all as a download arrives; a pull reports no size
      */
-    public void prepare(Offer offer, DoubleConsumer progress) throws IOException {
+    public void prepare(Offer offer, Download.Progress progress) throws IOException {
         if (!offer.installable()) {
             throw new IOException(offer.whyNot());
         }
         if (installation.kind() == Installation.Kind.SOURCE) {
-            progress.accept(-1);
+            progress.at(0, -1);
             new SourceCheckout(installation.location()).pull();
             offer.prepared = installation.location();
             return;
@@ -231,6 +254,15 @@ public final class Updates {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             throw new IOException("this build has no storage to download into", unavailable);
         }
+    }
+
+    private static List<PublicKey> keys() throws IOException {
+        String url = System.getProperty("spacecase.updateUrl");
+        String key = System.getProperty("spacecase.updateKey");
+        if (url != null && !url.isBlank() && key != null && !key.isBlank()) {
+            return List.of(Signed.key(key));
+        }
+        return Signed.trusted();
     }
 
     private static URI listUrl() {

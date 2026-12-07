@@ -50,8 +50,9 @@ installer.
 
 The game checks for a newer release when it starts and offers it on the title screen; **Extras →
 About → Check for updates** asks on demand, and **Settings → Check for updates** turns the launch
-check off. Choosing it downloads the file for your machine, checks it against the release's
-`update.txt`, installs it and restarts:
+check off. The update screen lists what is new, from [CHANGELOG.md](CHANGELOG.md). Choosing it
+downloads the file for your machine, checks it against the release's `update.txt`, installs it and
+restarts:
 
 - **dmg, msi, deb and jar**: replaced in place once the game closes. The deb asks for your password
   through `pkexec`.
@@ -59,7 +60,16 @@ check off. Choosing it downloads the file for your machine, checks it against th
 - **A git checkout** (`./mvnw javafx:run`, as on a Raspberry Pi): a fast-forward `git pull` of the
   branch it tracks, then a rebuild. A checkout with local changes is left alone.
 
+`update.txt` is signed by the release workflow, and the game ignores one whose signature it cannot
+verify, so a download is installed only if the checksum the workflow recorded for it matches.
+Versions 2.8 and 2.9 update without that check. A fork that publishes its own releases needs its
+own key: the public half in `Signed.java`, the private half in the `UPDATE_SIGNING_KEY` secret.
+
 If an update does not take, `space-case-update/update.log` in the temp folder says why.
+
+To try the updater against a server of your own, start the game with
+`-Dspacecase.updateUrl=http://.../update.txt` and `-Dspacecase.updateKey=<public key>`, the key
+being the output of `openssl pkey -pubout -outform DER | base64 -w0` for whatever signed that list.
 
 ## Running it from source
 

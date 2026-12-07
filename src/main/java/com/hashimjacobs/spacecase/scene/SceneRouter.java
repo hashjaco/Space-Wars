@@ -16,6 +16,7 @@ import javafx.application.ConditionalFeature;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
 import javafx.scene.Group;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.image.ImageView;
@@ -75,6 +76,7 @@ import com.hashimjacobs.spacecase.net.GroupInfo;
 import com.hashimjacobs.spacecase.net.GroupSpec;
 import com.hashimjacobs.spacecase.net.NetworkedLevel;
 import com.hashimjacobs.spacecase.update.Installation;
+import com.hashimjacobs.spacecase.update.Transfer;
 import com.hashimjacobs.spacecase.update.Updates;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletableFuture;
@@ -109,8 +111,20 @@ public final class SceneRouter {
     private final Random random = new Random();
     /** Newer releases: found at launch, shown on the title screen, installed from {@link #showUpdate}. */
     private final Updates updates = new Updates();
+    /**
+     * The download in flight and how far it has got. Here rather than on the update screen, which
+     * is rebuilt every time it is shown: a player who goes Back mid-download and returns finds the
+     * same download and its bar, not a button that would start a second one into the same file.
+     */
+    private CompletableFuture<Void> preparing;
+    private Transfer transfer;
+    /** Redraws the bar on whichever update screen is up. Only ever touched on the JavaFX thread. */
+    private Runnable onTransfer = () -> { };
     /** The title screen as last built, so a check that lands while it is up can redraw it. */
     private Parent startMenuRoot;
+
+    /** How many of a release's notes the update screen lists before pointing at the release page. */
+    private static final int UPDATE_NOTES = 6;
 
     /** How many places the board shows. Ten is what fits under a title beside two more rows. */
     private static final int BOARD_ROWS = 10;
@@ -1145,9 +1159,10 @@ public final class SceneRouter {
      * Checking for, downloading and installing a newer release.
      *
      * One action row whose label is the next step -- Check again, Download, Install and restart --
-     * and a status above it. The slow steps run off the JavaFX thread and report back only while
-     * this screen is still mounted; a download left running when the player goes Back finishes on
-     * its own, and coming back finds it ready to install.
+     * and a status above it, with what is new in the release and, while it downloads, a bar. The
+     * slow steps run off the JavaFX thread and report back only while this screen is still mounted;
+     * a download left running when the player goes Back carries on, and coming back finds it either
+     * still filling its bar or ready to install.
      */
     public void showUpdate(Runnable onBack) {
         Installation installation = updates.installation();
@@ -1158,11 +1173,41 @@ public final class SceneRouter {
         Text detail = MenuScreen.caption("", Tokens.SIZE_BODY, Tokens.TEXT_MUTED);
         detail.setWrappingWidth(Tokens.ROW_WIDTH + 160);
         status.setWrappingWidth(Tokens.ROW_WIDTH + 160);
+        VBox notes = new VBox(4);
+        DownloadBar bar = new DownloadBar();
+        Text arrived = MenuScreen.caption("", Tokens.SIZE_SMALL, Tokens.TEXT_MUTED);
+        VBox progress = new VBox(6, bar, arrived);
         VBox lines = new VBox(7,
                 MenuScreen.caption("This copy is version " + GameVersion.current()
                         + (source ? ", run from a git checkout" : ""), Tokens.SIZE_BODY, Tokens.BRAND),
-                status, detail);
+                status, detail, notes, progress);
         lines.setAlignment(Pos.CENTER_LEFT);
+        // Unmanaged as well as invisible, so an absent block leaves no gap in the column.
+        java.util.function.BiConsumer<Node, Boolean> present = (node, shown) -> {
+            node.setVisible(shown);
+            node.setManaged(shown);
+        };
+        present.accept(notes, false);
+        present.accept(progress, false);
+        java.util.function.Consumer<Updates.Offer> whatsNew = offer -> {
+            notes.getChildren().clear();
+            List<String> all = offer.notes();
+            present.accept(notes, !all.isEmpty());
+            if (all.isEmpty()) {
+                return;
+            }
+            notes.getChildren().add(MenuScreen.caption("WHAT'S NEW", Tokens.SIZE_SMALL, Tokens.LABEL));
+            for (String note : all.subList(0, Math.min(UPDATE_NOTES, all.size()))) {
+                Text line = MenuScreen.caption("\u00b7  " + note, Tokens.SIZE_BODY, Tokens.TEXT_MUTED);
+                line.setWrappingWidth(Tokens.ROW_WIDTH + 160);
+                notes.getChildren().add(line);
+            }
+            if (all.size() > UPDATE_NOTES) {
+                notes.getChildren().add(MenuScreen.caption(
+                        "and " + (all.size() - UPDATE_NOTES) + " more at " + Updates.RELEASE_PAGE,
+                        Tokens.SIZE_BODY, Tokens.TEXT_MUTED));
+            }
+        };
 
         Runnable[] onPress = {() -> { }};
         MenuButton action = new MenuButton("", () -> onPress[0].run());
@@ -1183,6 +1228,8 @@ public final class SceneRouter {
         java.util.function.Consumer<Throwable> failed = error -> {
             Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
             status.setText("Could not update");
+            present.accept(notes, false);
+            present.accept(progress, false);
             String why = cause.getMessage() == null ? cause.toString() : cause.getMessage();
             detail.setText(why.isEmpty() ? why : Character.toUpperCase(why.charAt(0)) + why.substring(1)
                     + (why.endsWith(".") ? "" : "."));
@@ -1193,6 +1240,8 @@ public final class SceneRouter {
         // 0: check.
         step[0] = () -> {
             status.setText("Checking...");
+            present.accept(notes, false);
+            present.accept(progress, false);
             detail.setText(source ? "Fetching from the branch this checkout tracks." : "Asking for the newest release.");
             next.accept("Checking...", null);
             CompletableFuture.supplyAsync(() -> {
@@ -1220,6 +1269,7 @@ public final class SceneRouter {
         step[1] = () -> {
             Updates.Offer offer = updates.known().orElseThrow();
             status.setText(offer.headline());
+            whatsNew.accept(offer);
             if (!offer.installable()) {
                 detail.setText(offer.whyNot());
                 next.accept("Check again", step[0]);
@@ -1229,40 +1279,53 @@ public final class SceneRouter {
                 step[2].run();
                 return;
             }
-            detail.setText(source
-                    ? offer.detail() + "\nThe game pulls them with git, then rebuilds and restarts."
-                    : android
-                            ? offer.detail() + ". The first time, Android asks you to allow installs from Space Case."
-                            : offer.detail() + ".");
-            next.accept(source ? "Pull the changes" : "Download", () -> {
+            // Puts this screen in front of the download: its bar, and what to do when it ends.
+            Runnable watch = () -> {
                 next.accept(source ? "Pulling..." : "Downloading...", null);
-                int[] shown = {-1};
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        updates.prepare(offer, fraction -> {
-                            int percent = fraction < 0 ? -1 : (int) Math.floor(fraction * 100);
-                            if (percent != shown[0]) {
-                                shown[0] = percent;
-                                Platform.runLater(() -> {
-                                    if (percent >= 0) {
-                                        action.setText("Downloading " + percent + "%");
-                                    }
-                                });
-                            }
-                        });
-                    } catch (IOException e) {
-                        throw new CompletionException(e);
-                    }
-                }).whenComplete((done, error) -> Platform.runLater(() -> {
+                Transfer watched = transfer;
+                onTransfer = () -> {
+                    bar.show(watched.fraction());
+                    arrived.setText(watched.summary());
+                };
+                // A pull has no size to show and is over in seconds; the button's label is enough.
+                present.accept(progress, !source);
+                onTransfer.run();
+                preparing.whenComplete((done, error) -> Platform.runLater(() -> {
                     if (!mounted.test(null)) {
                         return;
                     }
+                    present.accept(progress, false);
                     if (error != null) {
                         failed.accept(error);
                     } else {
                         step[2].run();
                     }
                 }));
+            };
+            detail.setText(source
+                    ? offer.detail() + "\nThe game pulls them with git, then rebuilds and restarts."
+                    : android
+                            ? offer.detail() + ". The first time, Android asks you to allow installs from Space Case."
+                            : offer.detail() + ".");
+            if (preparing != null && !preparing.isDone()) {
+                watch.run();
+                return;
+            }
+            next.accept(source ? "Pull the changes" : "Download", () -> {
+                Transfer started = new Transfer();
+                transfer = started;
+                preparing = CompletableFuture.runAsync(() -> {
+                    try {
+                        updates.prepare(offer, (done, total) -> {
+                            if (started.sample(done, total)) {
+                                Platform.runLater(() -> onTransfer.run());
+                            }
+                        });
+                    } catch (IOException e) {
+                        throw new CompletionException(e);
+                    }
+                });
+                watch.run();
             });
             navigator.focus(0);
         };
@@ -1270,6 +1333,7 @@ public final class SceneRouter {
         step[2] = () -> {
             Updates.Offer offer = updates.known().orElseThrow();
             status.setText(offer.headline());
+            whatsNew.accept(offer);
             detail.setText(source ? "Pulled. Restart to rebuild with the changes; that takes a minute."
                     : android ? "Downloaded. Android will ask whether to install it."
                     : "Downloaded and checked. The game closes, installs it and opens again.");

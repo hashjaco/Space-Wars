@@ -64,5 +64,7 @@ Match what is there. A few things the codebase is consistent about:
 - One concern per pull request.
 - `mvn test` green.
 - If you fixed a bug, add the test that would have caught it.
+- If a player would notice the change, add a line to [CHANGELOG.md](CHANGELOG.md): the update screen
+  shows it.
 - Say what you did and why. Screenshots help for anything visual, since the tests cannot judge how
   the game looks.
