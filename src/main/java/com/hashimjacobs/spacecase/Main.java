@@ -94,7 +94,7 @@ public final class Main extends Application {
         // --garage: solo, opening in the garage. Both for looking at art, like --onfoot.
         String level = getParameters().getRaw().stream().filter(a -> a.startsWith("--level=")).findFirst().orElse(null);
         boolean garage = getParameters().getRaw().contains("--garage");
-        // --bench=debrief|garage|flow[,coop][,level=N][,fullscreen]: that screen (or a level clear through both), driven on
+        // --bench=debrief|garage|flow|onfoot[,coop][,level=N][,mission=NAME][,fullscreen]: that screen (or a level clear through both), driven on
         // its own, worst frame per second to stderr. See GameLoop.devBench.
         String bench = getParameters().getRaw().stream().filter(a -> a.startsWith("--bench=")).findFirst().orElse(null);
         if (bench != null) {
@@ -104,6 +104,11 @@ public final class Main extends Application {
             GameMode mode = spec.contains("coop") ? GameMode.COOP : GameMode.SOLO;
             int number = spec.stream().filter(a -> a.startsWith("level="))
                     .mapToInt(a -> Integer.parseInt(a.substring("level=".length()))).findFirst().orElse(flow ? 5 : 1);
+            if (spec.get(0).equals("onfoot")) {
+                String named = spec.stream().filter(a -> a.startsWith("mission=")).findFirst().orElse("mission=undercity");
+                number = com.hashimjacobs.spacecase.onfoot.Mission.valueOf(named.substring("mission=".length())
+                        .toUpperCase(java.util.Locale.ROOT).replace('-', '_')).level().ordinal() + 1;
+            }
             if (spec.contains("fullscreen")) {
                 settings.setWindowHeight(Settings.FULLSCREEN);
             }

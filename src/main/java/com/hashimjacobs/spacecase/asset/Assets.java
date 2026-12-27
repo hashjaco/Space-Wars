@@ -330,7 +330,7 @@ public final class Assets {
         return argb;
     }
 
-    static Image imageOf(int[] argb, int w, int h) {
+    public static Image imageOf(int[] argb, int w, int h) {
         WritableImage image = new WritableImage(w, h);
         image.getPixelWriter().setPixels(0, 0, w, h, PixelFormat.getIntArgbInstance(), argb, 0, w);
         return image;

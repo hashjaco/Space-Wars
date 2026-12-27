@@ -350,7 +350,7 @@ public final class Baked {
      * ColorAdjust's hue and saturation: in HSB, the hue turned by half of {@code hue}, and the
      * saturation pushed toward 1 by a positive {@code saturation} or scaled down by a negative one.
      */
-    static int[] hueRotate(int[] argb, float hue, float saturation) {
+    public static int[] hueRotate(int[] argb, float hue, float saturation) {
         int[] out = new int[argb.length];
         float[] hsb = new float[3];
         for (int i = 0; i < argb.length; i++) {

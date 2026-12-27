@@ -904,6 +904,20 @@ public final class OnFootStage {
         }
     }
 
+    /** Dev only, for {@link OnFootBench}: everything before the boss is done with, pilots at its door. */
+    void skipToBoss() {
+        enemies.clear();
+        beams.clear();
+        shocks.clear();
+        hazards.clear();
+        pendingSpawns.clear();
+        locked = false;
+        segment = SEGMENTS.size() - 2;
+        for (Fighter p : pilots) {
+            p.x = SEGMENTS.get(segment + 1).left() + 390;
+        }
+    }
+
     private void followCamera() {
         double sum = 0;
         int n = 0;
