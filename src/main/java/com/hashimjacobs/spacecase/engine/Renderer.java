@@ -506,6 +506,15 @@ public final class Renderer {
         gc.restore();
     }
 
+    /** Loads an on-foot stage's pictures ahead of it; see {@link OnFootRenderer#warm}. */
+    public void warmOnFoot(com.hashimjacobs.spacecase.onfoot.Mission mission, int pilots) {
+        onFoot.warm(mission, pilots);
+    }
+
+    public void releaseOnFoot() {
+        onFoot.release();
+    }
+
     /** The on-foot stage in place of the arena, finished with the same vignette and grain. */
     public void drawOnFoot(OnFootStage stage) {
         // The stage on foot is its own place, 16:9 like a side-view arena whatever level led to it.

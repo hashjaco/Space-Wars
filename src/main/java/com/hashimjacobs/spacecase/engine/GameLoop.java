@@ -35,6 +35,7 @@ import com.hashimjacobs.spacecase.prefs.SaveSlot;
 import com.hashimjacobs.spacecase.net.Replay;
 import com.hashimjacobs.spacecase.net.LevelStart;
 import com.hashimjacobs.spacecase.onfoot.Buttons;
+import com.hashimjacobs.spacecase.onfoot.OnFootBench;
 import com.hashimjacobs.spacecase.onfoot.OnFootStage;
 import com.hashimjacobs.spacecase.onfoot.Physics;
 import com.hashimjacobs.spacecase.prefs.Settings;
@@ -202,10 +203,11 @@ public final class GameLoop {
     /** Dev only ({@code --garage}): the run opens in the garage, for looking at the bays. */
     public static boolean devGarage;
     /**
-     * Dev only ({@code --bench=debrief|garage|flow[,coop][,level=N][,fullscreen]}): opens on that
+     * Dev only ({@code --bench=debrief|garage|flow|onfoot[,coop][,level=N][,mission=NAME][,fullscreen]}): opens on that
      * screen and drives it -- the garage goes through every hull, paint, kit and tab on its own;
      * {@code flow} fights a flagship for ten seconds, clears
-     * the level, reads the debrief and shops, which is the path that matters. Logs the frame
+     * the level, reads the debrief and shops, which is the path that matters; {@code onfoot} is
+     * {@link OnFootBench}, a crowd and then the boss, and {@code flow} goes there too from a level that leads on foot. Logs the frame
      * rate and worst frame of each second, and how long a new look took to reach the pad, to stderr and quits after {@link #BENCH_SECONDS}. For measuring the screens
      * between levels on a small board, where nobody can hold a key and read a meter.
      *
@@ -368,7 +370,7 @@ public final class GameLoop {
         }
         snapshotLevelStart();
         snapshotSave();
-        if (devOnFoot && OnFootStage.missionAfter(director.level()) != null) {
+        if ((devOnFoot || "onfoot".equals(devBench)) && OnFootStage.missionAfter(director.level()) != null) {
             beginOnFoot();
         }
         if (devGarage || "garage".equals(devBench)) {
@@ -703,7 +705,9 @@ public final class GameLoop {
                 System.err.printf("[bench] %s %d fps worst %.1f ms (%d steps) particles %d explosions %d%s%n", phase,
                         framesThisSecond, worstMs, worstSteps,
                         world.particles().size(), world.explosions().size(),
-                        garage == null ? "" : "  " + garage.look(0).livery() + "/" + garage.look(0).chassis());
+                        onFoot != null ? " sparks " + onFoot.particles().size() + " beams " + onFoot.beams().size()
+                                + " enemies " + onFoot.enemies().size() + " boss " + (onFoot.boss() != null)
+                                : garage == null ? "" : "  " + garage.look(0).livery() + "/" + garage.look(0).chassis());
                 if (benchSeconds >= BENCH_SECONDS) {
                     javafx.application.Platform.exit();
                 }
@@ -756,6 +760,7 @@ public final class GameLoop {
         // outlives this loop because the scene does. Leaving it installed hands every keystroke on
         // the next screen to a garage that is no longer running.
         input.setMenuRouter(null);
+        renderer.releaseOnFoot();
     }
 
     /** One simulation step. Deliberately does no drawing -- {@link #frame} owns that. */
@@ -773,6 +778,8 @@ public final class GameLoop {
     private void stepFight() {
         if (levelCardTicks > 0) {
             levelCardTicks--;
+        } else {
+            warmOnFoot();
         }
         // Read before the world moves. tickScenery advances the clock inside update(), so by the
         // bottom of this method world.tick() names the *next* tick, not the one that just ran.
@@ -854,6 +861,7 @@ public final class GameLoop {
     private void stepVictoryLap() {
         phaseTicks++;
         world.tickScenery();
+        warmOnFoot();
 
         double step = VICTORY_LAP_SPEED + phaseTicks * VICTORY_LAP_ACCELERATION;
         for (PlayerShip player : world.players()) {
@@ -883,8 +891,18 @@ public final class GameLoop {
      * run skips it rather than desync. Never in battle, which has no story to land in.
      */
     private boolean wantsOnFoot() {
-        return OnFootStage.missionAfter(director.level()) != null && handshake == null && intents == null && devBench == null
+        return OnFootStage.missionAfter(director.level()) != null && handshake == null && intents == null && (devBench == null || "flow".equals(devBench))
                 && world.mode() != GameMode.BATTLE;
+    }
+
+    /**
+     * Loads the stage below while the level above is fought, once its title card is gone. Left to the
+     * victory lap, there were seconds to do it in and the lap ran at half speed on a Raspberry Pi 5.
+     */
+    private void warmOnFoot() {
+        if (wantsOnFoot()) {
+            renderer.warmOnFoot(OnFootStage.missionAfter(director.level()), controllers.size());
+        }
     }
 
     private void beginOnFoot() {
@@ -906,7 +924,7 @@ public final class GameLoop {
         for (ShipController controller : controllers) {
             pads.add(Buttons.read(input, settings, controller.ship().playerNumber(), solo));
         }
-        onFoot.step(pads);
+        onFoot.step(devBench != null ? OnFootBench.drive(onFoot) : pads);
         for (OnFootStage.Cue cue : onFoot.cues()) {
             switch (cue) {
                 case HIT -> sounds.play(SoundFx.PUNCH);
@@ -921,11 +939,12 @@ public final class GameLoop {
         if (!onFoot.done()) {
             return;
         }
-        if (devOnFoot) {
+        if (devOnFoot || "onfoot".equals(devBench)) {
             beginOnFoot();      // round again
             return;
         }
         onFoot = null;
+        renderer.releaseOnFoot();
         phase = Phase.DEBRIEF;
         phaseTicks = 0;
         debriefArmed = false;

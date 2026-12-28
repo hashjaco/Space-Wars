@@ -1,14 +1,11 @@
 package com.hashimjacobs.spacecase.onfoot;
 
-import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import javafx.geometry.VPos;
 import javafx.scene.canvas.GraphicsContext;
-import javafx.scene.effect.BlendMode;
 import javafx.scene.effect.ColorAdjust;
 import javafx.scene.image.Image;
 import javafx.scene.paint.Color;
@@ -36,12 +33,16 @@ import com.hashimjacobs.spacecase.ui.Tokens;
  *
  * Depth comes from three planes at different parallax -- the painted cavern, the floor the fight
  * stands on, and chains hung in front of the camera -- with furnace light
- * pooled additively on top. The screen-space finish (vignette, grain) is {@link Renderer}'s, so the
+ * pooled on top. The screen-space finish (vignette, grain) is {@link Renderer}'s, so the
  * two modes share one look.
  *
- * Character art is Sprixen moveset frames under {@code /sprites/onfoot/<who>/<move>/<n>.png}, found by
- * probing for the next number rather than by a table. A character with only a still is puppeted from
- * it (the Foreman, for now), and one with nothing is drawn as a silhouette.
+ * Everything here is drawn under plain alpha. On the Canvas any other blend mode renders each draw to
+ * a scratch texture and blends that back, one pass a draw; on the Raspberry Pi 5 four faint light
+ * shafts under ADD were 6.6 ms of the frame, the arena's walls 4.8 and a boss's slag 3.8, and the
+ * whole of the rest of the scene fits in a 60 Hz frame. Bright layers need whitening by hand; see drawBeam.
+ *
+ * Character art is Sprixen moveset frames under {@code /sprites/onfoot/<who>/<move>/<n>.png}, kept by
+ * {@link OnFootArt}. One with nothing is drawn as a silhouette.
  */
 public final class OnFootRenderer {
 
@@ -54,8 +55,6 @@ public final class OnFootRenderer {
     private static final Paint KEY_HALO = Renderer.halo(VIOLET);
     private static final Paint TEAL_HALO = Renderer.halo(TEAL);
     private static final Paint MOLTEN_HALO = Renderer.halo(MOLTEN);
-    /** Second seat: same pilot, re-dyed, so two players are told apart at a glance and art costs nothing. */
-    private static final double SECOND_SEAT_HUE = -0.55, SECOND_SEAT_SATURATION = 0.1;
 
     /** Built once: these were new gradients every frame. */
     private static final Paint CAVERN = new LinearGradient(0, 0, 0, 1, true, CycleMethod.NO_CYCLE,
@@ -80,14 +79,6 @@ public final class OnFootRenderer {
     private static final Font CAPTION = Font.font(Tokens.BODY, FontWeight.BOLD, Tokens.SIZE_LABEL);
     private static final double FLOOR = OnFootStage.FLOOR;
 
-    /** On-screen height of a character's frame relative to its body height; frames include reach and air. */
-    private static final double PILOT_ART = 1.102, THRALL_ART = 1.434, FOREMAN_ART = 1.141,
-            RIVETEER_ART = 1.008, BRUTE_ART = 1.033,  // canvas / standing body, printed by onfoot.py import
-            WARDEN_ART = 1.477, MATRIARCH_ART = 1.138, TYRANT_ART = 1.122, REVENANT_ART = 1.326;
-
-    private static final Map<String, List<Image>> FRAMES = new HashMap<>();
-    private static final Map<String, Image> STILLS = new HashMap<>();
-
     private final GraphicsContext gc;
     private final Settings settings;
     private Font cinemaTitle, cinemaObjective;
@@ -110,6 +101,50 @@ public final class OnFootRenderer {
     public OnFootRenderer(GraphicsContext gc, Settings settings) {
         this.gc = gc;
         this.settings = settings;
+    }
+
+    /** The pictures of the stage being played or about to be; null between them. */
+    private OnFootArt art;
+
+    /**
+     * Starts loading a stage's pictures in the background; called again, makes images of what has
+     * come in. Call it every tick of the level before.
+     */
+    public void warm(Mission next, int players) {
+        double scale = Math.max(1, gc.getTransform().getMxx());
+        if (art == null || art.mission != next || art.players != players || art.scale != scale) {
+            load(next, players, scale);
+        }
+        // The one-off pictures wait for the render thread, 10 to 40 ms each: apart, not in a row.
+        if (++warmTicks % 8 == 0 && !chores.isEmpty()) {
+            chores.remove(0).run();
+        } else if (warmTicks % 8 == 4) {
+            art.pump();
+        }
+    }
+
+    private void load(Mission next, int players, double scale) {
+        release();
+        art = new OnFootArt(next, players, scale);
+        chores.clear();
+        chores.addAll(List.of(OnFootRenderer::shipFrames, OnFootRenderer::shaft,
+                () -> Baked.paint(HAZE, 4, 256), () -> Baked.paint(FLOOR_FALL, 4, 256), () -> Baked.paint(WALL_GLOW, 64, 4)));
+        for (int i = 0; i < 5; i++) {
+            int length = chainLength(i);
+            chores.add(() -> chain(length));
+        }
+    }
+
+    /** What is drawn once and kept, still to be drawn. */
+    private final List<Runnable> chores = new java.util.ArrayList<>();
+    private int warmTicks;
+
+    /** Lets the stage's pictures go, once it is over. */
+    public void release() {
+        if (art != null) {
+            art.discard();
+            art = null;
+        }
     }
 
     /** The stage being drawn; set once per {@link #draw}. */
@@ -191,6 +226,17 @@ public final class OnFootRenderer {
         }));
     }
 
+    private static int chainLength(int i) {
+        return 120 + Math.floorMod(i * 31, 5) * 60;
+    }
+
+    /** The stock hull from the side, or null where only the drawn fallback is bundled. */
+    private static List<Image> shipFrames() {
+        ChassisArt stock = ChassisArt.named("STOCK");
+        return stock == null ? null : Assets.chassisFrames(stock, null, ChassisArt.View.SIDE,
+                Livery.MILITIA_GREEN.hue(), Livery.MILITIA_GREEN.saturation(), 2, false);
+    }
+
     /** The mission's hue over art it borrowed from the Undercity, or 0 where none is needed. */
     private double tint(boolean borrowed) {
         return borrowed ? mission.hue() : 0;
@@ -198,13 +244,17 @@ public final class OnFootRenderer {
 
     /** The mission's own still if it has one, otherwise the Undercity's, which then wants the tint. */
     private Image missionStill(String name, boolean[] borrowed) {
-        Image own = still(mission.artFolder() + "/" + name);
+        Image own = art.still(mission.artFolder() + "/" + name);
         borrowed[0] = own == null;
-        return own != null ? own : still(name);
+        return own != null ? own : art.still(name);
     }
 
     public void draw(OnFootStage s) {
         mission = s.mission();
+        if (art == null || art.mission != mission || art.players != s.pilots().size()) {
+            load(mission, s.pilots().size(), Math.max(1, gc.getTransform().getMxx()));
+        }
+        art.pump();
         double shake = settings.reducedFlash() ? 0 : s.shake();
         double zoom = 1 + (settings.reducedFlash() ? 0 : s.zoomKick() * 0.006);
         int tick = s.tick();
@@ -295,7 +345,6 @@ public final class OnFootRenderer {
         }
         // Cold light shafts from the city above, slowly breathing.
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         // Spaced off the view, so the shafts spread across a 16:9 screen rather than bunching left.
         double period = OnFootStage.VIEW + 644;
         for (int i = 0; i < 4; i++) {
@@ -376,7 +425,7 @@ public final class OnFootRenderer {
             if (x < -60 || x > OnFootStage.VIEW + 60) {
                 continue;
             }
-            int len = 120 + Math.floorMod(i * 31, 5) * 60;
+            int len = chainLength(i);
             gc.drawImage(chain(len), x - 16, -16, 56, len + 40);
         }
     }
@@ -386,7 +435,6 @@ public final class OnFootRenderer {
             return;
         }
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         for (double x : new double[] {s.wallLeft(), s.wallRight()}) {
             double pulse = 0.5 + 0.2 * Math.sin(tick * 0.2);
             gc.setGlobalAlpha(pulse);
@@ -399,11 +447,9 @@ public final class OnFootRenderer {
     }
 
     private void drawShip(OnFootStage s, int tick) {
-        ChassisArt stock = ChassisArt.named("STOCK");
-        Image ship = stock == null ? Assets.image(Sprite.P1_STRAIGHT)
-                : Assets.chassisFrames(stock, null, ChassisArt.View.SIDE, Livery.MILITIA_GREEN.hue(),
-                        Livery.MILITIA_GREEN.saturation(), 2, false).get(ChassisArt.View.SIDE.frameIndexAt(tick));
-        boolean profile = stock != null;
+        List<Image> side = shipFrames();
+        boolean profile = side != null;
+        Image ship = profile ? side.get(ChassisArt.View.SIDE.frameIndexAt(tick)) : Assets.image(Sprite.P1_STRAIGHT);
         double w = 190, h = w * ship.getHeight() / ship.getWidth();
         double x = s.shipX(), y = s.shipY();
         if (y < -150) {
@@ -413,7 +459,6 @@ public final class OnFootRenderer {
                 || s.beat() == OnFootStage.Beat.LIFTOFF;
         if (burning) {
             gc.save();
-            gc.setGlobalBlendMode(BlendMode.ADD);
             double flame = 70 + 20 * Math.sin(tick * 0.9);
             glow(TEAL_HALO, x - flame, y + 10, flame * 2, flame * 1.6);
             gc.restore();
@@ -464,37 +509,11 @@ public final class OnFootRenderer {
     }
 
     private void drawFighter(Fighter f, int tick) {
-        String who = switch (f.kind) {
-            case PILOT -> "pilot";
-            case THRALL -> "thrall";
-            case FOREMAN -> "foreman";
-            case RIVETEER -> "riveteer";
-            case BRUTE -> "brute";
-            case WARDEN -> "warden";
-            case MATRIARCH -> "matriarch";
-            case TYRANT -> "tyrant";
-            case REVENANT -> "revenant";
-        };
-        double art = switch (f.kind) {
-            case PILOT -> PILOT_ART;
-            case THRALL -> THRALL_ART;
-            case FOREMAN -> FOREMAN_ART;
-            case RIVETEER -> RIVETEER_ART;
-            case BRUTE -> BRUTE_ART;
-            case WARDEN -> WARDEN_ART;
-            case MATRIARCH -> MATRIARCH_ART;
-            case TYRANT -> TYRANT_ART;
-            case REVENANT -> REVENANT_ART;
-        };
         String[] anim = animFor(f);
-        List<Image> frames = frames(who, anim[0]);
-        for (int i = 1; frames.isEmpty() && i < anim.length; i++) {
-            frames = frames(who, anim[i]);
-        }
-        // No moveset, but a still: one pose, animated by hand (see puppet).
-        boolean puppet = frames.isEmpty() && still(who) != null;
-        if (puppet) {
-            frames = List.of(still(who));
+        OnFootArt.Look look = OnFootArt.Look.of(f, mission);
+        List<OnFootArt.Frame> frames = List.of();
+        for (int i = 0; frames.isEmpty() && i < anim.length; i++) {
+            frames = art.frames(look, anim[i]);
         }
 
         double fade = f.alive() ? 1 : Math.max(0, 1 - Math.max(0, f.stateTicks() - 30) / 40.0);
@@ -521,29 +540,19 @@ public final class OnFootRenderer {
             gc.rotate(-f.facing() * Math.max(-40, Math.min(40, f.vy() * 3)));
         }
         gc.scale(f.facing() * sx, sy);
-        if (puppet) {
-            puppet(f, tick);
-        }
         if (frames.isEmpty()) {
             silhouette(f);
         } else {
-            Image frame = frames.get(frameIndex(f, anim[0], frames.size(), tick));
-            double h = f.kind.height() * art;
-            double w = frame.getWidth() * h / frame.getHeight();
+            OnFootArt.Frame frame = frames.get(frameIndex(f, anim[0], frames.size(), tick));
             if (f.mercy() > 0 && (tick / 4) % 2 == 0) {
                 gc.setGlobalAlpha(fade * 0.45);    // protected after a hit: blinks until it can be hit again
             }
-            if (f.player == 2) {
-                drawAdjusted(frame, SECOND_SEAT_HUE, SECOND_SEAT_SATURATION, -w / 2, -h, w, h);
-            } else {
-                // The borrowed crowd, dyed to the galaxy.
-                drawAdjusted(frame, tint(f.player == 0 && !f.kind.boss()), 0, -w / 2, -h, w, h);
-            }
+            gc.drawImage(frame.image(), frame.x(), frame.y(), frame.w(), frame.h());
             if (f.hurtFlash() > 0 && !settings.reducedFlash()) {
                 // Plain alpha, not ADD: an image drawn with ADD lightens its whole rectangle here, clear
                 // pixels included, which is the box that used to flash around a struck enemy.
                 gc.setGlobalAlpha(fade * f.hurtFlash() / 12.0);
-                gc.drawImage(Baked.whiteOf(frame), -w / 2, -h, w, h);
+                gc.drawImage(Baked.whiteOf(frame.image()), frame.x(), frame.y(), frame.w(), frame.h());
             }
         }
         gc.restore();
@@ -553,56 +562,6 @@ public final class OnFootRenderer {
             gc.fillRect(f.x() - w / 2, f.y() - f.kind.height() - 18, w, 5);
             gc.setFill(Tokens.DANGER_BAR);
             gc.fillRect(f.x() - w / 2, f.y() - f.kind.height() - 18, w * f.healthFraction(), 5);
-        }
-    }
-
-    /**
-     * Body language for a character drawn from a single still: a breathing bob, a stride bounce, a
-     * wind-up lean back then a lunge forward, a flinch, a fall. Applied after the facing flip, so
-     * a positive angle always leans into the direction it faces.
-     */
-    private void puppet(Fighter f, int tick) {
-        double h = f.kind.height();
-        switch (f.state()) {
-            case ATTACK -> {
-                Move m = f.move();
-                double t = f.stateTicks();
-                double lean;
-                if (t < m.startup) {
-                    lean = -7 * t / m.startup;                          // wind up
-                } else if (t < m.startup + Math.max(6, m.active)) {
-                    lean = m == Move.POUND ? 3 : 11;                    // commit
-                    if (m == Move.POUND) {
-                        gc.scale(1.06, 0.9);
-                    }
-                    gc.translate(16, 0);
-                } else {
-                    lean = 11 * Math.max(0, 1 - (t - m.startup - m.active) / 14.0);
-                }
-                if (m == Move.MOLTEN_BEAM && t < m.startup) {
-                    gc.translate(Math.sin(t * 2.1) * 2, 0);            // the furnace building pressure
-                }
-                gc.rotate(lean);
-            }
-            case HITSTUN -> {
-                gc.translate(-6 + Math.sin(f.stateTicks() * 2.5) * 2, 0);
-                gc.rotate(-5);
-            }
-            case DOWN, DEAD -> {
-                double fall = Math.min(1, f.stateTicks() / 22.0);
-                gc.translate(-h * 0.25 * fall, 0);
-                gc.rotate(-80 * fall);
-            }
-            case GETUP -> gc.rotate(-80 * (1 - f.stateTicks() / (double) Fighter.GETUP_TICKS));
-            default -> {
-                if (f.grounded() && Math.abs(f.vx()) > 0.5) {
-                    double phase = f.stride() / 34.0;
-                    gc.translate(0, -Math.abs(Math.sin(phase)) * 7);
-                    gc.rotate(2 + Math.sin(phase) * 2);
-                } else {
-                    gc.scale(1, 1 + 0.012 * Math.sin(tick * 0.07));
-                }
-            }
         }
     }
 
@@ -682,10 +641,10 @@ public final class OnFootRenderer {
         double wobble = settings.reducedFlash() ? 1 : 1 + 0.1 * Math.sin(tick * 1.3);
         double t = b.thickness() * Math.max(0.15, swell) * wobble;
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
-        for (double[] layer : new double[][] {{2.4, 0.25}, {1.4, 0.5}, {0.8, 0.85}, {0.3, 1}}) {
+        // Width, alpha, and how far to white: light piled on light burns out toward the middle.
+        for (double[] layer : new double[][] {{2.4, 0.28, 0.1}, {1.4, 0.65, 0.5}, {0.8, 0.9, 0.93}, {0.3, 1, 1}}) {
             gc.setGlobalAlpha(layer[1]);
-            gc.setFill(layer[0] < 0.5 ? Color.WHITE : core);
+            gc.setFill(core.interpolate(Color.WHITE, layer[2]));
             double th = t * layer[0];
             gc.fillRoundRect(b.left(), b.y() - th / 2, b.length(), th, th, th);
         }
@@ -704,7 +663,6 @@ public final class OnFootRenderer {
 
     private void drawCharge(OnFootStage s, int tick) {
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         for (Fighter f : s.pilots()) {
             if (f.state() != Fighter.State.CHARGE) {
                 continue;
@@ -724,7 +682,6 @@ public final class OnFootRenderer {
 
     private void drawShock(OnFootStage.Shock s, int tick) {
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         glow(MOLTEN_HALO, s.x() - 50, FLOOR - 70, 100, 90);
         gc.setFill(MOLTEN);
         gc.fillPolygon(new double[] {s.x() - 22, s.x(), s.x() + 22},
@@ -744,11 +701,8 @@ public final class OnFootRenderer {
         switch (h.kind()) {
             case OnFootStage.Hazard.SLAG -> {
                 double fade = Math.min(1, h.live() / 30.0);
-                gc.setGlobalBlendMode(BlendMode.ADD);
-                gc.setFill(MOLTEN_HALO);
                 gc.setGlobalAlpha(warn * fade);
-                gc.fillOval(left - 30, FLOOR - 40, h.width() + 60, 70);
-                gc.setGlobalBlendMode(BlendMode.SRC_OVER);
+                glow(MOLTEN_HALO, left - 30, FLOOR - 40, h.width() + 60, 70);
                 gc.setFill(Color.web("#ff5a1a", (h.armed() ? 0.85 : 0.35) * fade));
                 gc.fillOval(left, FLOOR - 8, h.width(), 16);
                 gc.setFill(Color.web("#ffd27a", 0.7 * fade));
@@ -777,7 +731,6 @@ public final class OnFootRenderer {
             }
             default -> {
                 double y = FLOOR - 50;
-                gc.setGlobalBlendMode(BlendMode.ADD);
                 gc.setStroke(Color.web("#9fd8ff", h.armed() ? 0.95 : warn));
                 gc.setLineWidth(h.armed() ? 8 : 3);
                 gc.setLineDashes(h.armed() ? null : new double[] {18, 12});
@@ -798,7 +751,6 @@ public final class OnFootRenderer {
         }
         double cx = boss.x(), cy = boss.y() - boss.kind.height() * 0.55;
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         gc.setLineWidth(3);
         for (int i = 0; i < 4; i++) {
             double phase = ((tick * 0.012 + i * 0.25) % 1.0);
@@ -810,7 +762,7 @@ public final class OnFootRenderer {
         gc.restore();
     }
 
-    /** Dust and debris first under plain alpha, then every spark and ki mote under one ADD. */
+    /** Dust and debris first, then every spark and ki mote over them. */
     private void drawParticles(OnFootStage s) {
         for (OnFootStage.Particle p : s.particles()) {
             double a = p.life() / (double) p.maxLife();
@@ -829,7 +781,6 @@ public final class OnFootRenderer {
             }
         }
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         gc.setLineWidth(2.5);
         for (OnFootStage.Particle p : s.particles()) {
             int kind = p.kind();
@@ -853,11 +804,10 @@ public final class OnFootRenderer {
         double bob = Math.sin(tick * 0.08) * 6;
         double x = s.keyX(), y = s.keyY() + bob;
         gc.save();
-        gc.setGlobalBlendMode(BlendMode.ADD);
         double r = 80 + 10 * Math.sin(tick * 0.15);
         glow(KEY_HALO, x - r, y - r, 2 * r, 2 * r);
         gc.restore();
-        Image key = still("rift-key");
+        Image key = art.still("rift-key");
         if (key != null) {
             double h = 64, w = key.getWidth() * h / key.getHeight();
             drawAdjusted(key, tint(true), 0, x - w / 2, y - h / 2, w, h);
@@ -960,29 +910,5 @@ public final class OnFootRenderer {
             gc.setGlobalAlpha(1);
             gc.setTextBaseline(VPos.BASELINE);
         }
-    }
-
-    // ---- art
-
-    private static List<Image> frames(String who, String anim) {
-        return FRAMES.computeIfAbsent(who + "/" + anim, key -> {
-            List<Image> found = new ArrayList<>();
-            for (int i = 1; ; i++) {
-                InputStream in = OnFootRenderer.class.getResourceAsStream("/sprites/onfoot/" + key + "/" + i + ".png");
-                if (in == null) {
-                    return found;
-                }
-                found.add(new Image(in));
-            }
-        });
-    }
-
-    private static Image still(String name) {
-        // Not computeIfAbsent: a missing still is remembered as null rather than probed for every frame.
-        if (!STILLS.containsKey(name)) {
-            InputStream in = OnFootRenderer.class.getResourceAsStream("/sprites/onfoot/" + name + ".png");
-            STILLS.put(name, in == null ? null : new Image(in));
-        }
-        return STILLS.get(name);
     }
 }
