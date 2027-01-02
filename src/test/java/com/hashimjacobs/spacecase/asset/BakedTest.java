@@ -96,4 +96,12 @@ class BakedTest {
         assertEquals(0x80336699, out[2]);
         assertEquals(0, out[3]);
     }
+
+    @Test
+    void onGroundIsSolidAndShowsTheGroundOnlyWhereThePictureIsClear() {
+        int[] out = Baked.onGround(new int[] {0xff102030, 0x00ffffff, 0x80ff0000}, 0xff0a0e1a);
+        assertEquals(0xff102030, out[0]);
+        assertEquals(0xff0a0e1a, out[1]);
+        assertEquals(0xff85070d, out[2]);
+    }
 }
