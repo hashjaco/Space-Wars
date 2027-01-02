@@ -482,6 +482,7 @@ public final class Renderer {
             drawSpecialCard(caster, windup);
         }
         hud.draw(world, director);
+        onFoot.upload();
     }
 
     /**
@@ -856,8 +857,9 @@ public final class Renderer {
     /**
      * Sparks and embers as small discs that shrink and fade with their remaining life.
      *
-     * Two passes: everything under plain alpha, then the arcs under one SCREEN. Switching the blend
-     * per particle was a state change for each of up to four hundred discs.
+     * Two passes: everything else, then the arcs, lit as if under SCREEN. Under SCREEN itself each arc
+     * was a render pass of its own: on the Raspberry Pi 5 a damaged ship's crackle took the victory
+     * lap from about 30 fps to 20.
      */
     private void drawParticles(World world) {
         boolean arcs = false;
@@ -865,14 +867,14 @@ public final class Renderer {
             if (particle.kind() == Particle.Kind.ARC) {
                 arcs = true;
             } else {
-                drawParticle(particle);
+                drawParticle(particle, null);
             }
         }
         if (arcs) {
-            gc.setGlobalBlendMode(BlendMode.SCREEN);
+            Image arc = screenLit(Baked.disc(ARC));
             for (Particle particle : world.particles()) {
                 if (particle.kind() == Particle.Kind.ARC) {
-                    drawParticle(particle);
+                    drawParticle(particle, arc);
                 }
             }
             gc.setGlobalBlendMode(BlendMode.SRC_OVER);
@@ -880,7 +882,8 @@ public final class Renderer {
         gc.setGlobalAlpha(1);
     }
 
-    private void drawParticle(Particle particle) {
+    /** One particle, as {@code disc} or, if that is null, a disc of its kind's colour. */
+    private void drawParticle(Particle particle, Image disc) {
         double life = particle.remaining();
         if (life <= 0) {
             return;     // invisible, and an arc would still cost a SCREEN pass
@@ -900,7 +903,7 @@ public final class Renderer {
             default -> 2.5 * (0.4 + 0.6 * life);
         };
         // A disc image, not fillOval: every filled oval is a mask rasterized and uploaded on its own.
-        gc.drawImage(Baked.disc(color), particle.x() - radius, particle.y() - radius, radius * 2, radius * 2);
+        gc.drawImage(disc != null ? disc : Baked.disc(color), particle.x() - radius, particle.y() - radius, radius * 2, radius * 2);
     }
 
     private static final Color SPARK = Color.web("#ffb347");

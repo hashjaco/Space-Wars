@@ -151,6 +151,46 @@ public final class Baked {
         return out;
     }
 
+    /** Whether a point, in the shape's own units, is inside it. */
+    public interface Shape {
+        boolean contains(double x, double y);
+    }
+
+    private record Mark(Shape shape, Color colour) {
+    }
+
+    private static final Map<Mark, Image> MARKS = new HashMap<>();
+
+    /**
+     * A small shape in one colour in a {@code w} by {@code h} box, edges anti-aliased, to draw in place
+     * of {@code fillPolygon}. Uploading a polygon's mask waits for the GPU to finish what it is drawing,
+     * however small the polygon; on the Raspberry Pi 5 that was over ten milliseconds. Worked out here
+     * rather than by a snapshot, which waits too. Keyed by the shape's identity, so pass a constant.
+     */
+    public static Image mark(Shape shape, Color colour, double w, double h) {
+        return MARKS.computeIfAbsent(new Mark(shape, colour), m -> {
+            int width = (int) Math.ceil(w * 2), height = (int) Math.ceil(h * 2);
+            return image(mark(shape, argbOf(colour), width, height), width, height);
+        });
+    }
+
+    /** Two pixels to a unit, sixteen samples to a pixel. */
+    static int[] mark(Shape shape, int argb, int width, int height) {
+        int[] out = new int[width * height];
+        for (int i = 0; i < out.length; i++) {
+            int inside = 0;
+            for (int s = 0; s < 16; s++) {
+                if (shape.contains((i % width + (s % 4 + 0.5) / 4) / 2, (i / width + (s / 4 + 0.5) / 4) / 2)) {
+                    inside++;
+                }
+            }
+            if (inside > 0) {
+                out[i] = (int) Math.round((argb >>> 24) * inside / 16.0) << 24 | (argb & 0xffffff);
+            }
+        }
+        return out;
+    }
+
     private static final Map<Paint, Image> PAINTS = new java.util.IdentityHashMap<>();
 
     /**

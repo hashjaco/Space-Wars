@@ -139,6 +139,31 @@ public final class OnFootRenderer {
         for (Color core : List.of(TEAL, VIOLET, MOLTEN)) {
             chores.add(() -> floorLight(core));
         }
+        for (Paint halo : List.of(FURNACE_POOL, TEAL_HALO, MOLTEN_HALO, KEY_HALO)) {
+            chores.add(() -> Renderer.haloImage(halo));
+        }
+        // A stage nobody plays: the first one's classes took 5 to 13 ms to load at touchdown.
+        chores.add(() -> new OnFootStage(0, players, Physics.DEFAULT, next)
+                .step(java.util.Collections.nCopies(players, new Buttons(false, false, false, false, false, false, false, false))));
+        uploads.clear();
+        lettered = false;
+        for (String still : List.of("backdrop", "floor", "crate")) {
+            chores.add(() -> {
+                Image picture = missionStill(next, still, new boolean[1]);
+                if (picture != null) {
+                    uploads.add(picture);
+                }
+            });
+        }
+        chores.add(() -> uploads.addAll(List.of(shaft(), Baked.paint(HAZE, 4, 256), Baked.paint(FLOOR_FALL, 4, 256))));
+        chores.add(() -> {
+            for (int i = 0; i < 5; i++) {
+                uploads.add(chain(chainLength(i)));
+            }
+            if (shipFrames() != null) {
+                uploads.addAll(shipFrames());
+            }
+        });
         if (next == Mission.UNDER_ICE) {
             chores.add(OnFootRenderer::spike);
             for (int width = SPIKE_MARK / 2; width <= SPIKE_MARK; width += RING_STEP) {
@@ -157,9 +182,36 @@ public final class OnFootRenderer {
     /** What is drawn once and kept, still to be drawn. */
     private final List<Runnable> chores = new java.util.ArrayList<>();
     private int warmTicks;
+    /** What the stage's first frame draws, kept on the GPU until then. */
+    private final java.util.ArrayDeque<Image> uploads = new java.util.ArrayDeque<>();
+    private boolean lettered;
+
+    /**
+     * Draws a clear pixel of the next of the landing's pictures, round and round. That sends it to the
+     * GPU ahead of time, 30 ms for all of them on the Raspberry Pi 5, and keeps it there: once is not
+     * enough, as JavaFX drops what has not been drawn lately when a level fills its texture memory.
+     * Call it after a frame is drawn: the Canvas forgets whatever lies under a full-screen clear.
+     */
+    public void upload() {
+        Image image = uploads.poll();
+        if (image == null) {
+            return;
+        }
+        uploads.add(image);
+        gc.save();
+        gc.setGlobalAlpha(0);
+        gc.drawImage(image, 0, 0, 1, 1);
+        if (!lettered && chores.isEmpty()) {
+            // The title card's letters too, which are pictures of their own to the GPU: 20 ms more.
+            lettered = true;
+            drawTitle(art.mission);
+        }
+        gc.restore();
+    }
 
     /** Lets the stage's pictures go, once it is over. */
     public void release() {
+        uploads.clear();
         if (art != null) {
             art.discard();
             art = null;
@@ -323,6 +375,10 @@ public final class OnFootRenderer {
 
     /** The mission's own still if it has one, otherwise the Undercity's, which then wants the tint. */
     private Image missionStill(String name, boolean[] borrowed) {
+        return missionStill(mission, name, borrowed);
+    }
+
+    private Image missionStill(Mission mission, String name, boolean[] borrowed) {
         Image own = art.still(mission.artFolder() + "/" + name);
         borrowed[0] = own == null;
         return own != null ? own : art.still(name);
@@ -972,18 +1028,22 @@ public final class OnFootRenderer {
             double t = s.beat() == OnFootStage.Beat.LANDING ? s.beatTicks() : OnFootStage.LANDING_TICKS + s.beatTicks();
             double in = Math.min(1, t / 30.0), out = Math.min(1, (OnFootStage.LANDING_TICKS + OnFootStage.EXIT_TICKS - t) / 30.0);
             gc.setGlobalAlpha(Math.max(0, Math.min(in, out)));
-            gc.setTextAlign(TextAlignment.CENTER);
-            gc.setTextBaseline(VPos.CENTER);
-            gc.setFont(cinemaTitle());
-            gc.setFill(Color.rgb(0, 0, 0, 0.6));
-            gc.fillText(mission.title(), OnFootStage.VIEW / 2 + 3, GameConfig.HEIGHT * 0.3 + 4);
-            gc.setFill(Color.WHITE);
-            gc.fillText(mission.title(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3);
-            gc.setFont(cinemaObjective());
-            gc.setFill(VIOLET);
-            gc.fillText(mission.objective(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3 + 46);
+            drawTitle(mission);
             gc.setGlobalAlpha(1);
             gc.setTextBaseline(VPos.BASELINE);
         }
+    }
+
+    private void drawTitle(Mission mission) {
+        gc.setTextAlign(TextAlignment.CENTER);
+        gc.setTextBaseline(VPos.CENTER);
+        gc.setFont(cinemaTitle());
+        gc.setFill(Color.rgb(0, 0, 0, 0.6));
+        gc.fillText(mission.title(), OnFootStage.VIEW / 2 + 3, GameConfig.HEIGHT * 0.3 + 4);
+        gc.setFill(Color.WHITE);
+        gc.fillText(mission.title(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3);
+        gc.setFont(cinemaObjective());
+        gc.setFill(VIOLET);
+        gc.fillText(mission.objective(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3 + 46);
     }
 }

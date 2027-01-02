@@ -86,4 +86,14 @@ class BakedTest {
         assertEquals(0xffff8040, out[0] | 0xff000000);
         assertEquals(0, out[1], "black adds nothing under SCREEN, so it is clear");
     }
+
+    @Test
+    void aMarkIsSolidInsideItsShapeClearOutsideAndHalfThereOnItsEdge() {
+        // The left 1.25 units of a 2 unit box: pixels 0 and 1 in, half of pixel 2, none of pixel 3.
+        int[] out = Baked.mark((x, y) -> x < 1.25, 0xff336699, 4, 2);
+        assertEquals(0xff336699, out[0]);
+        assertEquals(0xff336699, out[5]);
+        assertEquals(0x80336699, out[2]);
+        assertEquals(0, out[3]);
+    }
 }
