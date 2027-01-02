@@ -84,6 +84,35 @@ public final class Baked {
         return later(source, SCREEN, (argb, w, h) -> new Baking(screenLike(argb), w, h));
     }
 
+    /**
+     * Hands over the image as it looks on a solid ground, with nothing left to show through, once that
+     * is worked out; false if the image is still decoding. Not kept here: a sky is 3 MB.
+     */
+    public static boolean onGround(Image source, Color ground, java.util.function.Consumer<Image> ready) {
+        if (!ready(source)) {
+            return false;
+        }
+        int[] argb = pixels(source);
+        int under = argbOf(ground), w = (int) source.getWidth(), h = (int) source.getHeight();
+        BAKER.execute(() -> {
+            int[] flat = onGround(argb, under);
+            Platform.runLater(() -> ready.accept(image(flat, w, h)));
+        });
+        return true;
+    }
+
+    static int[] onGround(int[] argb, int ground) {
+        int[] out = new int[argb.length];
+        for (int i = 0; i < argb.length; i++) {
+            int p = argb[i], a = p >>> 24, pixel = 0xff;
+            for (int shift = 16; shift >= 0; shift -= 8) {
+                pixel = pixel << 8 | (((p >> shift) & 0xff) * a + ((ground >> shift) & 0xff) * (255 - a) + 127) / 255;
+            }
+            out[i] = pixel;
+        }
+        return out;
+    }
+
     /** The image under {@code ColorAdjust(hue, saturation, 0, 0)}; null until baked. */
     public static Image hueShifted(Image source, double hue, double saturation) {
         long amounts = (Math.round(hue * 1000) & 0xffffL) << 16 | (Math.round(saturation * 1000) & 0xffffL);
@@ -146,6 +175,46 @@ public final class Baked {
                 if (cover > 0) {
                     out[y * size + x] = (int) Math.round(cover * alpha * 255) << 24 | (argb & 0xffffff);
                 }
+            }
+        }
+        return out;
+    }
+
+    /** Whether a point, in the shape's own units, is inside it. */
+    public interface Shape {
+        boolean contains(double x, double y);
+    }
+
+    private record Mark(Shape shape, Color colour) {
+    }
+
+    private static final Map<Mark, Image> MARKS = new HashMap<>();
+
+    /**
+     * A small shape in one colour in a {@code w} by {@code h} box, edges anti-aliased, to draw in place
+     * of {@code fillPolygon}. Uploading a polygon's mask waits for the GPU to finish what it is drawing,
+     * however small the polygon; on the Raspberry Pi 5 that was over ten milliseconds. Worked out here
+     * rather than by a snapshot, which waits too. Keyed by the shape's identity, so pass a constant.
+     */
+    public static Image mark(Shape shape, Color colour, double w, double h) {
+        return MARKS.computeIfAbsent(new Mark(shape, colour), m -> {
+            int width = (int) Math.ceil(w * 2), height = (int) Math.ceil(h * 2);
+            return image(mark(shape, argbOf(colour), width, height), width, height);
+        });
+    }
+
+    /** Two pixels to a unit, sixteen samples to a pixel. */
+    static int[] mark(Shape shape, int argb, int width, int height) {
+        int[] out = new int[width * height];
+        for (int i = 0; i < out.length; i++) {
+            int inside = 0;
+            for (int s = 0; s < 16; s++) {
+                if (shape.contains((i % width + (s % 4 + 0.5) / 4) / 2, (i / width + (s / 4 + 0.5) / 4) / 2)) {
+                    inside++;
+                }
+            }
+            if (inside > 0) {
+                out[i] = (int) Math.round((argb >>> 24) * inside / 16.0) << 24 | (argb & 0xffffff);
             }
         }
         return out;

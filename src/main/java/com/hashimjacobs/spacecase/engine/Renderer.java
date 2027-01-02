@@ -236,7 +236,13 @@ public final class Renderer {
     private static final Glow GLOW = new Glow(0.35);
     /** Brightness all the way down: the image's own silhouette, in black, for a cast shadow. */
     private static final ColorAdjust SILHOUETTE = new ColorAdjust(0, 0, -1, 0);
-    private static final Color MOOD = Color.rgb(70, 80, 120);
+    /**
+     * A flagship's sky, as a wash: within about 5 levels in 255 of multiplying by (70, 80, 120) at 0.55,
+     * on anything up to half brightness, and the skies are all darker than that. Without that blend's
+     * full-screen pass, which was 3 ms of every boss frame on the Raspberry Pi 5.
+     */
+    private static final Color MOOD = Color.rgb(0, 0, 10);
+    private static final double MOOD_DEPTH = 0.36;
     private final WritableImage grain = grain(128);
 
     /** Seeded noise for the film grain; built here rather than shipped, so there is nothing to reproduce. */
@@ -304,6 +310,18 @@ public final class Renderer {
         gc.restore();
     }
 
+    private void fillBars(Color colour) {
+        double w = arenaW, h = GameConfig.HEIGHT;
+        gc.setFill(colour);
+        if (side > 0) {
+            gc.fillRect(-side, 0, side, h);
+            gc.fillRect(w, 0, side, h);
+        } else {
+            gc.fillRect(0, -band, w, band);
+            gc.fillRect(0, h, w, band);
+        }
+    }
+
     /**
      * Fills the bars: the level's sky mirrored about the arena's edges, so it meets the arena edge
      * to identical edge, under a veil. Left and right of a top-down level on a wide screen; above
@@ -339,18 +357,16 @@ public final class Renderer {
                         double strip = Math.min(band, h);
                         skyWindow(0, w, edge == 0 ? 0 : h - strip, edge == 0 ? strip : h);
                     }
-                    drawScrollingBackground(level, tick);
+                    drawScrollingBackground(level, tick, false);
                     gc.restore();
                 }
             } else {
-                gc.setFill(Tokens.SPACE);
-                gc.fillRect(-side, -band, w + 2 * side, h + 2 * band);
+                fillBars(Tokens.SPACE);
             }
-            gc.setFill(BAR_VEIL);
-            gc.fillRect(-side, -band, w + 2 * side, h + 2 * band);
-            // The sky draws overrun their own arena by the shake margin; this canvas lies over the
-            // real arena, so the middle is opened again rather than clipped on every draw.
-            gc.clearRect(0, 0, w, h);
+            // The bars alone, never the middle: this canvas lies over the arena, and tinting all of it
+            // only to clear the middle again was a screen and a half drawn for nothing. The sky keeps
+            // to its strip by itself.
+            fillBars(BAR_VEIL);
             gc.setStroke(Tokens.EDGE_STRONG);
             gc.setLineWidth(Tokens.STROKE_HAIR);
             if (side > 0) {
@@ -377,7 +393,7 @@ public final class Renderer {
         drawBars(director.level(), world.tick());
         gc.save();
         skyWindow(-SHAKE_MARGIN, arenaW + SHAKE_MARGIN, -SHAKE_MARGIN, GameConfig.HEIGHT + SHAKE_MARGIN);
-        drawScrollingBackground(director.level(), world.tick());
+        drawScrollingBackground(director.level(), world.tick(), false);
         drawTerrain(world);
         gc.restore();
         drawVignette();
@@ -402,13 +418,12 @@ public final class Renderer {
         }
         Level level = director.level();
         skyWindow(-SHAKE_MARGIN, arenaW + SHAKE_MARGIN, -SHAKE_MARGIN, GameConfig.HEIGHT + SHAKE_MARGIN);
-        drawScrollingBackground(level, world.tick());
+        drawScrollingBackground(level, world.tick(), throwDistance > 0);
         double mood = bossMood(world, director);
         if (mood > 0) {
             // A flagship darkens the sky and cools it: the fight reads as something going wrong.
             gc.save();
-            gc.setGlobalBlendMode(BlendMode.MULTIPLY);
-            gc.setGlobalAlpha(0.55 * mood);
+            gc.setGlobalAlpha(MOOD_DEPTH * mood);
             gc.setFill(MOOD);
             gc.fillRect(-SHAKE_MARGIN, -SHAKE_MARGIN, arenaW + 2 * SHAKE_MARGIN, GameConfig.HEIGHT + 2 * SHAKE_MARGIN);
             gc.restore();
@@ -482,6 +497,7 @@ public final class Renderer {
             drawSpecialCard(caster, windup);
         }
         hud.draw(world, director);
+        onFoot.upload();
     }
 
     /**
@@ -724,12 +740,34 @@ public final class Renderer {
                 ax, ay, bx - ax, by - ay);
     }
 
-    private void drawScrollingBackground(Level level, int tick) {
-        // Fill first: the layers have transparent gaps, so without this the previous frame shows.
-        // Overdrawn by the shake margin, because this is a fill rather than a clear -- a thrown
-        // camera would otherwise drag a band of last frame's pixels in at two edges.
-        gc.setFill(Tokens.SPACE);
-        gc.fillRect(skyX0, skyY0, skyX1 - skyX0, skyY1 - skyY0);
+    /** The farthest layer last drawn, and that layer with the void behind it painted in, once it is. */
+    private Sprite groundedSky;
+    private Image grounded;
+
+    /** The far layer on {@link Tokens#SPACE}, or null until that is made. */
+    private Image grounded(Sprite far) {
+        if (far != groundedSky) {
+            grounded = null;
+            if (Baked.onGround(Assets.image(far), Tokens.SPACE, made -> {
+                if (far == groundedSky) {
+                    grounded = made;
+                }
+            })) {
+                groundedSky = far;
+            }
+        }
+        return grounded;
+    }
+
+    private void drawScrollingBackground(Level level, int tick, boolean thrown) {
+        // Fill first where anything shows through to the previous frame: a far layer that is not
+        // solid, or, when the camera is thrown, the band past the arena's edge. That one is overdrawn
+        // by the shake margin, as no layer reaches it. Otherwise it is a full screen drawn for nothing.
+        Image solid = grounded(level.skyLayers().get(0));
+        if (solid == null || thrown) {
+            gc.setFill(Tokens.SPACE);
+            gc.fillRect(skyX0, skyY0, skyX1 - skyX0, skyY1 - skyY0);
+        }
 
         Orientation facing = level.orientation();
         boolean horizontal = facing.vx(1, 0) != 0;
@@ -740,7 +778,7 @@ public final class Renderer {
         double tile = horizontal ? w : h;
         List<Sprite> layers = level.skyLayers();
         for (int layer = 0; layer < layers.size(); layer++) {
-            Image image = Assets.image(layers.get(layer));
+            Image image = layer == 0 && solid != null ? solid : Assets.image(layers.get(layer));
             double scrolled = tick * GameConfig.BACKGROUND_SCROLL_SPEED * LAYER_SPEEDS[layer];
             // Most of the CG skies were painted as single frames, not tiles -- measured, a third jump
             // at the join by over four times their own row-to-row change, and that jump scrolled down
@@ -856,8 +894,9 @@ public final class Renderer {
     /**
      * Sparks and embers as small discs that shrink and fade with their remaining life.
      *
-     * Two passes: everything under plain alpha, then the arcs under one SCREEN. Switching the blend
-     * per particle was a state change for each of up to four hundred discs.
+     * Two passes: everything else, then the arcs, lit as if under SCREEN. Under SCREEN itself each arc
+     * was a render pass of its own: on the Raspberry Pi 5 a damaged ship's crackle took the victory
+     * lap from about 30 fps to 20.
      */
     private void drawParticles(World world) {
         boolean arcs = false;
@@ -865,14 +904,14 @@ public final class Renderer {
             if (particle.kind() == Particle.Kind.ARC) {
                 arcs = true;
             } else {
-                drawParticle(particle);
+                drawParticle(particle, null);
             }
         }
         if (arcs) {
-            gc.setGlobalBlendMode(BlendMode.SCREEN);
+            Image arc = screenLit(Baked.disc(ARC));
             for (Particle particle : world.particles()) {
                 if (particle.kind() == Particle.Kind.ARC) {
-                    drawParticle(particle);
+                    drawParticle(particle, arc);
                 }
             }
             gc.setGlobalBlendMode(BlendMode.SRC_OVER);
@@ -880,7 +919,8 @@ public final class Renderer {
         gc.setGlobalAlpha(1);
     }
 
-    private void drawParticle(Particle particle) {
+    /** One particle, as {@code disc} or, if that is null, a disc of its kind's colour. */
+    private void drawParticle(Particle particle, Image disc) {
         double life = particle.remaining();
         if (life <= 0) {
             return;     // invisible, and an arc would still cost a SCREEN pass
@@ -900,7 +940,7 @@ public final class Renderer {
             default -> 2.5 * (0.4 + 0.6 * life);
         };
         // A disc image, not fillOval: every filled oval is a mask rasterized and uploaded on its own.
-        gc.drawImage(Baked.disc(color), particle.x() - radius, particle.y() - radius, radius * 2, radius * 2);
+        gc.drawImage(disc != null ? disc : Baked.disc(color), particle.x() - radius, particle.y() - radius, radius * 2, radius * 2);
     }
 
     private static final Color SPARK = Color.web("#ffb347");

@@ -49,6 +49,9 @@ public final class OnFootRenderer {
     private static final Color TEAL = Color.web("#5ff2ff");
     private static final Color VIOLET = Color.web("#c08bff");
     private static final Color MOLTEN = Color.web("#ff7a2a");
+    private static final Color ICE = Color.web("#bfefff");
+    private static final Color PULL_VIOLET = Color.web("#b07cff");
+    private static final Color SPIKE_SHADE = Color.web("#0b2a55");
     private static final Color FURNACE = Color.web("#ff8c3b");
     private static final Color KEY_COLD = Color.web("#64b2ff");
     private static final Paint FURNACE_POOL = Renderer.halo(FURNACE);
@@ -133,14 +136,82 @@ public final class OnFootRenderer {
             int length = chainLength(i);
             chores.add(() -> chain(length));
         }
+        for (Color core : List.of(TEAL, VIOLET, MOLTEN)) {
+            chores.add(() -> floorLight(core));
+        }
+        for (Paint halo : List.of(FURNACE_POOL, TEAL_HALO, MOLTEN_HALO, KEY_HALO)) {
+            chores.add(() -> Renderer.haloImage(halo));
+        }
+        // A stage nobody plays: the first one's classes took 5 to 13 ms to load at touchdown.
+        chores.add(() -> new OnFootStage(0, players, Physics.DEFAULT, next)
+                .step(java.util.Collections.nCopies(players, new Buttons(false, false, false, false, false, false, false, false))));
+        uploads.clear();
+        lettered = false;
+        for (String still : List.of("backdrop", "floor", "crate")) {
+            chores.add(() -> {
+                Image picture = missionStill(next, still, new boolean[1]);
+                if (picture != null) {
+                    uploads.add(picture);
+                }
+            });
+        }
+        chores.add(() -> uploads.addAll(List.of(shaft(), Baked.paint(HAZE, 4, 256), Baked.paint(FLOOR_FALL, 4, 256))));
+        chores.add(() -> {
+            for (int i = 0; i < 5; i++) {
+                uploads.add(chain(chainLength(i)));
+            }
+            if (shipFrames() != null) {
+                uploads.addAll(shipFrames());
+            }
+        });
+        if (next == Mission.UNDER_ICE) {
+            chores.add(OnFootRenderer::spike);
+            for (int width = SPIKE_MARK / 2; width <= SPIKE_MARK; width += RING_STEP) {
+                int ring = width;
+                chores.add(() -> ring(ring));
+            }
+        }
+        if (next == Mission.HULK_DRIFT) {
+            for (int i = 0; i < PULL_RINGS; i++) {
+                int size = i;
+                chores.add(() -> pullRing(size));
+            }
+        }
     }
 
     /** What is drawn once and kept, still to be drawn. */
     private final List<Runnable> chores = new java.util.ArrayList<>();
     private int warmTicks;
+    /** What the stage's first frame draws, kept on the GPU until then. */
+    private final java.util.ArrayDeque<Image> uploads = new java.util.ArrayDeque<>();
+    private boolean lettered;
+
+    /**
+     * Draws a clear pixel of the next of the landing's pictures, round and round. That sends it to the
+     * GPU ahead of time, 30 ms for all of them on the Raspberry Pi 5, and keeps it there: once is not
+     * enough, as JavaFX drops what has not been drawn lately when a level fills its texture memory.
+     * Call it after a frame is drawn: the Canvas forgets whatever lies under a full-screen clear.
+     */
+    public void upload() {
+        Image image = uploads.poll();
+        if (image == null) {
+            return;
+        }
+        uploads.add(image);
+        gc.save();
+        gc.setGlobalAlpha(0);
+        gc.drawImage(image, 0, 0, 1, 1);
+        if (!lettered && chores.isEmpty()) {
+            // The title card's letters too, which are pictures of their own to the GPU: 20 ms more.
+            lettered = true;
+            drawTitle(art.mission);
+        }
+        gc.restore();
+    }
 
     /** Lets the stage's pictures go, once it is over. */
     public void release() {
+        uploads.clear();
         if (art != null) {
             art.discard();
             art = null;
@@ -226,6 +297,66 @@ public final class OnFootRenderer {
         }));
     }
 
+    /** A beam's light on the floor under it, to stretch along its length. */
+    private static Image floorLight(Color core) {
+        return Baked.paint(FLOOR_LIGHTS.computeIfAbsent(core, c -> new LinearGradient(0, 0, 0, 1, true,
+                CycleMethod.NO_CYCLE, new Stop(0, c), new Stop(1, Color.TRANSPARENT))), 4, 64);
+    }
+
+    /** How wide the Matriarch's spike mark is, and how far apart the sizes its ring is kept at. */
+    private static final int SPIKE_MARK = 96, RING_STEP = 12;
+    private static final Map<Integer, Image> RINGS = new HashMap<>();
+
+    /**
+     * The white ring of a spike mark, {@code width} across, in a box 2 larger all round. Kept at a few
+     * sizes, so stretched to the one between them its line stays about as thick.
+     */
+    private static Image ring(int width) {
+        return RINGS.computeIfAbsent(width, w -> prerender(w + 4, w * 20.0 / SPIKE_MARK + 4, g -> {
+            g.setStroke(Color.WHITE);
+            g.setLineWidth(3);
+            g.strokeOval(2, 2, w, w * 20.0 / SPIKE_MARK);
+        }));
+    }
+
+    /** The pull's rings shrink tenfold, so they are kept at sizes a fifth apart from this radius up. */
+    private static final double PULL_RADIUS = 60, PULL_STEP = 1.2;
+    private static final int PULL_RINGS = 13;
+    private static final Map<Integer, Image> PULL = new HashMap<>();
+
+    private static double pullRadius(int size) {
+        return PULL_RADIUS * Math.pow(PULL_STEP, size);
+    }
+
+    /**
+     * One ring of the Revenant's pull, in a box 2 larger all round. Stroked live, four of them were
+     * rasterized on the CPU, for frames of 24 to 30 ms on the Raspberry Pi 5. Made no finer than a 1080p
+     * screen shows, as the widest is most of it.
+     */
+    private static Image pullRing(int size) {
+        return PULL.computeIfAbsent(size, s -> {
+            double radius = pullRadius(s);
+            return Baked.prerender(2 * radius + 4, 0.9 * radius + 4, 1.25, g -> {
+                g.setStroke(PULL_VIOLET);
+                g.setLineWidth(3);
+                g.strokeOval(2, 2, 2 * radius, 0.9 * radius);
+            });
+        });
+    }
+
+    private static Image spike;
+
+    /** One ice spike, to stretch to its height. */
+    private static Image spike() {
+        if (spike == null) {
+            spike = prerender(22, 90, g -> {
+                g.setFill(ICE);
+                g.fillPolygon(new double[] {0, 11, 22}, new double[] {90, 0, 90}, 3);
+            });
+        }
+        return spike;
+    }
+
     private static int chainLength(int i) {
         return 120 + Math.floorMod(i * 31, 5) * 60;
     }
@@ -244,6 +375,10 @@ public final class OnFootRenderer {
 
     /** The mission's own still if it has one, otherwise the Undercity's, which then wants the tint. */
     private Image missionStill(String name, boolean[] borrowed) {
+        return missionStill(mission, name, borrowed);
+    }
+
+    private Image missionStill(Mission mission, String name, boolean[] borrowed) {
         Image own = art.still(mission.artFolder() + "/" + name);
         borrowed[0] = own == null;
         return own != null ? own : art.still(name);
@@ -655,9 +790,7 @@ public final class OnFootRenderer {
         glow(halo, end - bloom * 0.6, b.y() - bloom * 0.6, bloom * 1.2, bloom * 1.2);
         // Light thrown down onto the floor under the beam.
         gc.setGlobalAlpha(0.35 * swell);
-        gc.drawImage(Baked.paint(FLOOR_LIGHTS.computeIfAbsent(core, c -> new LinearGradient(0, 0, 0, 1, true,
-                CycleMethod.NO_CYCLE, new Stop(0, c), new Stop(1, Color.TRANSPARENT))), 4, 64),
-                b.left(), FLOOR - 4, b.length(), 26);
+        gc.drawImage(floorLight(core), b.left(), FLOOR - 4, b.length(), 26);
         gc.restore();
     }
 
@@ -709,23 +842,20 @@ public final class OnFootRenderer {
                 gc.fillOval(left + h.width() * 0.25, FLOOR - 4, h.width() * 0.5, 7);
             }
             case OnFootStage.Hazard.SPIKE -> {
-                Color ice = Color.web("#bfefff");
                 if (!h.armed()) {
                     // Dark under a bright ring: the Under-Ice floor is nearly white, so a pale mark alone vanished.
                     double shrink = 1 - 0.5 * (1 - h.arm() / 45.0);
-                    gc.setFill(Color.web("#0b2a55", 0.75));
-                    gc.fillOval(left, FLOOR - 12, h.width(), 24);
-                    gc.setStroke(Color.WHITE.deriveColor(0, 1, 1, warn));
-                    gc.setLineWidth(3);
-                    gc.strokeOval(h.x() - half * shrink, FLOOR - 10 * shrink, h.width() * shrink, 20 * shrink);
+                    disc(SPIKE_SHADE, 0.75, left, FLOOR - 12, h.width(), 24);
+                    gc.setGlobalAlpha(warn);
+                    Image ring = ring((int) Math.round(h.width() * shrink / RING_STEP) * RING_STEP);
+                    gc.drawImage(ring, h.x() - half * shrink - 2, FLOOR - 10 * shrink - 2,
+                            h.width() * shrink + 4, 20 * shrink + 4);
                 } else {
                     double rise = Math.min(1, (h.maxLive() - h.live() + 1) / 4.0);
-                    gc.setFill(ice);
                     for (int i = 0; i < 5; i++) {
                         double cx = left + h.width() * (i + 0.5) / 5;
                         double tall = (60 + 30 * ((i * 37) % 3)) * rise;
-                        gc.fillPolygon(new double[] {cx - 11, cx, cx + 11},
-                                new double[] {FLOOR, FLOOR - tall, FLOOR}, 3);
+                        gc.drawImage(spike(), cx - 11, FLOOR - tall, 22, tall);
                     }
                 }
             }
@@ -751,13 +881,14 @@ public final class OnFootRenderer {
         }
         double cx = boss.x(), cy = boss.y() - boss.kind.height() * 0.55;
         gc.save();
-        gc.setLineWidth(3);
         for (int i = 0; i < 4; i++) {
             double phase = ((tick * 0.012 + i * 0.25) % 1.0);
-            double r = 60 + 520 * (1 - phase);
-            gc.setStroke(Color.web("#b07cff", 0.55 * phase));
-            gc.strokeOval(cx - r, cy - r * 0.45, 2 * r, r * 0.9);
+            double r = PULL_RADIUS + 520 * (1 - phase);
+            int size = (int) Math.round(Math.log(r / PULL_RADIUS) / Math.log(PULL_STEP));
+            gc.setGlobalAlpha(0.55 * phase);
+            gc.drawImage(pullRing(Math.min(PULL_RINGS - 1, size)), cx - r - 2, cy - r * 0.45 - 2, 2 * r + 4, r * 0.9 + 4);
         }
+        gc.setGlobalAlpha(1);
         glow(KEY_HALO, cx - 70, cy - 70, 140, 140);
         gc.restore();
     }
@@ -897,18 +1028,22 @@ public final class OnFootRenderer {
             double t = s.beat() == OnFootStage.Beat.LANDING ? s.beatTicks() : OnFootStage.LANDING_TICKS + s.beatTicks();
             double in = Math.min(1, t / 30.0), out = Math.min(1, (OnFootStage.LANDING_TICKS + OnFootStage.EXIT_TICKS - t) / 30.0);
             gc.setGlobalAlpha(Math.max(0, Math.min(in, out)));
-            gc.setTextAlign(TextAlignment.CENTER);
-            gc.setTextBaseline(VPos.CENTER);
-            gc.setFont(cinemaTitle());
-            gc.setFill(Color.rgb(0, 0, 0, 0.6));
-            gc.fillText(mission.title(), OnFootStage.VIEW / 2 + 3, GameConfig.HEIGHT * 0.3 + 4);
-            gc.setFill(Color.WHITE);
-            gc.fillText(mission.title(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3);
-            gc.setFont(cinemaObjective());
-            gc.setFill(VIOLET);
-            gc.fillText(mission.objective(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3 + 46);
+            drawTitle(mission);
             gc.setGlobalAlpha(1);
             gc.setTextBaseline(VPos.BASELINE);
         }
+    }
+
+    private void drawTitle(Mission mission) {
+        gc.setTextAlign(TextAlignment.CENTER);
+        gc.setTextBaseline(VPos.CENTER);
+        gc.setFont(cinemaTitle());
+        gc.setFill(Color.rgb(0, 0, 0, 0.6));
+        gc.fillText(mission.title(), OnFootStage.VIEW / 2 + 3, GameConfig.HEIGHT * 0.3 + 4);
+        gc.setFill(Color.WHITE);
+        gc.fillText(mission.title(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3);
+        gc.setFont(cinemaObjective());
+        gc.setFill(VIOLET);
+        gc.fillText(mission.objective(), OnFootStage.VIEW / 2, GameConfig.HEIGHT * 0.3 + 46);
     }
 }

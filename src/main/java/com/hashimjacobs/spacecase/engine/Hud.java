@@ -3,6 +3,7 @@ package com.hashimjacobs.spacecase.engine;
 import java.util.ArrayList;
 import java.util.List;
 
+import javafx.scene.image.Image;
 import javafx.geometry.VPos;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.effect.BlendMode;
@@ -15,6 +16,7 @@ import com.hashimjacobs.spacecase.ui.Meter;
 import com.hashimjacobs.spacecase.ui.Pill;
 import com.hashimjacobs.spacecase.ui.Tokens;
 import com.hashimjacobs.spacecase.asset.Assets;
+import com.hashimjacobs.spacecase.asset.Baked;
 import com.hashimjacobs.spacecase.GameConfig;
 import com.hashimjacobs.spacecase.entity.EnemyShip;
 import com.hashimjacobs.spacecase.entity.PlayerShip;
@@ -209,7 +211,7 @@ final class Hud {
         int pips = Math.min(lives, 6);
         for (int i = 0; i < pips; i++) {
             double px = x + i * 13;
-            gc.fillPolygon(new double[] {px + 5, px + 10, px + 5, px}, new double[] {y, y + 11, y + 8, y + 11}, 4);
+            gc.drawImage(Baked.mark(HULL_PIP, color, 10, 11), px, y, 10, 11);
         }
         gc.setFont(smallFont);
         gc.fillText("LIVES " + lives, x + Math.max(1, pips) * 13 + 6, y);
@@ -401,16 +403,9 @@ final class Hud {
         for (int i = 0; i < 3; i++) {
             boolean taken = (world.coresTaken() & (1 << i)) != 0;
             double cy = y + 11;
-            double[] xs = {cx, cx + 6, cx, cx - 6};
-            double[] ys = {cy - 7, cy, cy + 7, cy};
-            if (taken) {
-                gc.setFill(CORE);
-                gc.fillPolygon(xs, ys, 4);
-            } else {
-                gc.setStroke(world.coreKnown(i) ? CORE : Tokens.TEXT_FAINT);
-                gc.setLineWidth(1.5);
-                gc.strokePolygon(xs, ys, 4);
-            }
+            Image mark = Baked.mark(taken ? CORE_TAKEN : CORE_LEFT,
+                    taken || world.coreKnown(i) ? CORE : Tokens.TEXT_FAINT, 18, 18);
+            gc.drawImage(mark, cx - 9, cy - 9, 18, 18);
             cx += 18;
         }
     }
@@ -418,6 +413,17 @@ final class Hud {
     private static String clock(int ticks) {
         int seconds = ticks / 60;
         return seconds / 60 + ":" + String.format("%02d", seconds % 60);
+    }
+
+    /** A hull seen from above, nose up, 10 by 11: one life. */
+    private static final Baked.Shape HULL_PIP = (x, y) -> y >= 2.2 * Math.abs(x - 5) && y <= 8 + 0.6 * Math.abs(x - 5);
+    /** A core's diamond, 12 by 14 in the middle of an 18 box: filled once taken, until then a 1.5 outline. */
+    private static final Baked.Shape CORE_TAKEN = (x, y) -> diamond(x, y) <= 1;
+    private static final Baked.Shape CORE_LEFT = (x, y) -> Math.abs(diamond(x, y) - 1) <= 0.165;
+
+    /** 1 on the diamond's edge, less inside. */
+    private static double diamond(double x, double y) {
+        return Math.abs(x - 9) / 6 + Math.abs(y - 9) / 7;
     }
 
     /** The hidden cores' color, on the HUD and in the arena alike. */
