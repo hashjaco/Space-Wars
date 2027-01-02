@@ -50,6 +50,7 @@ public final class OnFootRenderer {
     private static final Color VIOLET = Color.web("#c08bff");
     private static final Color MOLTEN = Color.web("#ff7a2a");
     private static final Color ICE = Color.web("#bfefff");
+    private static final Color PULL_VIOLET = Color.web("#b07cff");
     private static final Color SPIKE_SHADE = Color.web("#0b2a55");
     private static final Color FURNACE = Color.web("#ff8c3b");
     private static final Color KEY_COLD = Color.web("#64b2ff");
@@ -143,6 +144,12 @@ public final class OnFootRenderer {
             for (int width = SPIKE_MARK / 2; width <= SPIKE_MARK; width += RING_STEP) {
                 int ring = width;
                 chores.add(() -> ring(ring));
+            }
+        }
+        if (next == Mission.HULK_DRIFT) {
+            for (int i = 0; i < PULL_RINGS; i++) {
+                int size = i;
+                chores.add(() -> pullRing(size));
             }
         }
     }
@@ -258,6 +265,31 @@ public final class OnFootRenderer {
             g.setLineWidth(3);
             g.strokeOval(2, 2, w, w * 20.0 / SPIKE_MARK);
         }));
+    }
+
+    /** The pull's rings shrink tenfold, so they are kept at sizes a fifth apart from this radius up. */
+    private static final double PULL_RADIUS = 60, PULL_STEP = 1.2;
+    private static final int PULL_RINGS = 13;
+    private static final Map<Integer, Image> PULL = new HashMap<>();
+
+    private static double pullRadius(int size) {
+        return PULL_RADIUS * Math.pow(PULL_STEP, size);
+    }
+
+    /**
+     * One ring of the Revenant's pull, in a box 2 larger all round. Stroked live, four of them were
+     * rasterized on the CPU, for frames of 24 to 30 ms on the Raspberry Pi 5. Made no finer than a 1080p
+     * screen shows, as the widest is most of it.
+     */
+    private static Image pullRing(int size) {
+        return PULL.computeIfAbsent(size, s -> {
+            double radius = pullRadius(s);
+            return Baked.prerender(2 * radius + 4, 0.9 * radius + 4, 1.25, g -> {
+                g.setStroke(PULL_VIOLET);
+                g.setLineWidth(3);
+                g.strokeOval(2, 2, 2 * radius, 0.9 * radius);
+            });
+        });
     }
 
     private static Image spike;
@@ -793,13 +825,14 @@ public final class OnFootRenderer {
         }
         double cx = boss.x(), cy = boss.y() - boss.kind.height() * 0.55;
         gc.save();
-        gc.setLineWidth(3);
         for (int i = 0; i < 4; i++) {
             double phase = ((tick * 0.012 + i * 0.25) % 1.0);
-            double r = 60 + 520 * (1 - phase);
-            gc.setStroke(Color.web("#b07cff", 0.55 * phase));
-            gc.strokeOval(cx - r, cy - r * 0.45, 2 * r, r * 0.9);
+            double r = PULL_RADIUS + 520 * (1 - phase);
+            int size = (int) Math.round(Math.log(r / PULL_RADIUS) / Math.log(PULL_STEP));
+            gc.setGlobalAlpha(0.55 * phase);
+            gc.drawImage(pullRing(Math.min(PULL_RINGS - 1, size)), cx - r - 2, cy - r * 0.45 - 2, 2 * r + 4, r * 0.9 + 4);
         }
+        gc.setGlobalAlpha(1);
         glow(KEY_HALO, cx - 70, cy - 70, 140, 140);
         gc.restore();
     }
