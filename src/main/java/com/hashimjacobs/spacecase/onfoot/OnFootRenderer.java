@@ -49,6 +49,8 @@ public final class OnFootRenderer {
     private static final Color TEAL = Color.web("#5ff2ff");
     private static final Color VIOLET = Color.web("#c08bff");
     private static final Color MOLTEN = Color.web("#ff7a2a");
+    private static final Color ICE = Color.web("#bfefff");
+    private static final Color SPIKE_SHADE = Color.web("#0b2a55");
     private static final Color FURNACE = Color.web("#ff8c3b");
     private static final Color KEY_COLD = Color.web("#64b2ff");
     private static final Paint FURNACE_POOL = Renderer.halo(FURNACE);
@@ -132,6 +134,16 @@ public final class OnFootRenderer {
         for (int i = 0; i < 5; i++) {
             int length = chainLength(i);
             chores.add(() -> chain(length));
+        }
+        for (Color core : List.of(TEAL, VIOLET, MOLTEN)) {
+            chores.add(() -> floorLight(core));
+        }
+        if (next == Mission.UNDER_ICE) {
+            chores.add(OnFootRenderer::spike);
+            for (int width = SPIKE_MARK / 2; width <= SPIKE_MARK; width += RING_STEP) {
+                int ring = width;
+                chores.add(() -> ring(ring));
+            }
         }
     }
 
@@ -224,6 +236,41 @@ public final class OnFootRenderer {
                 g.strokeOval(-6 + y * 0.05, y, 12, 20);
             }
         }));
+    }
+
+    /** A beam's light on the floor under it, to stretch along its length. */
+    private static Image floorLight(Color core) {
+        return Baked.paint(FLOOR_LIGHTS.computeIfAbsent(core, c -> new LinearGradient(0, 0, 0, 1, true,
+                CycleMethod.NO_CYCLE, new Stop(0, c), new Stop(1, Color.TRANSPARENT))), 4, 64);
+    }
+
+    /** How wide the Matriarch's spike mark is, and how far apart the sizes its ring is kept at. */
+    private static final int SPIKE_MARK = 96, RING_STEP = 12;
+    private static final Map<Integer, Image> RINGS = new HashMap<>();
+
+    /**
+     * The white ring of a spike mark, {@code width} across, in a box 2 larger all round. Kept at a few
+     * sizes, so stretched to the one between them its line stays about as thick.
+     */
+    private static Image ring(int width) {
+        return RINGS.computeIfAbsent(width, w -> prerender(w + 4, w * 20.0 / SPIKE_MARK + 4, g -> {
+            g.setStroke(Color.WHITE);
+            g.setLineWidth(3);
+            g.strokeOval(2, 2, w, w * 20.0 / SPIKE_MARK);
+        }));
+    }
+
+    private static Image spike;
+
+    /** One ice spike, to stretch to its height. */
+    private static Image spike() {
+        if (spike == null) {
+            spike = prerender(22, 90, g -> {
+                g.setFill(ICE);
+                g.fillPolygon(new double[] {0, 11, 22}, new double[] {90, 0, 90}, 3);
+            });
+        }
+        return spike;
     }
 
     private static int chainLength(int i) {
@@ -655,9 +702,7 @@ public final class OnFootRenderer {
         glow(halo, end - bloom * 0.6, b.y() - bloom * 0.6, bloom * 1.2, bloom * 1.2);
         // Light thrown down onto the floor under the beam.
         gc.setGlobalAlpha(0.35 * swell);
-        gc.drawImage(Baked.paint(FLOOR_LIGHTS.computeIfAbsent(core, c -> new LinearGradient(0, 0, 0, 1, true,
-                CycleMethod.NO_CYCLE, new Stop(0, c), new Stop(1, Color.TRANSPARENT))), 4, 64),
-                b.left(), FLOOR - 4, b.length(), 26);
+        gc.drawImage(floorLight(core), b.left(), FLOOR - 4, b.length(), 26);
         gc.restore();
     }
 
@@ -709,23 +754,20 @@ public final class OnFootRenderer {
                 gc.fillOval(left + h.width() * 0.25, FLOOR - 4, h.width() * 0.5, 7);
             }
             case OnFootStage.Hazard.SPIKE -> {
-                Color ice = Color.web("#bfefff");
                 if (!h.armed()) {
                     // Dark under a bright ring: the Under-Ice floor is nearly white, so a pale mark alone vanished.
                     double shrink = 1 - 0.5 * (1 - h.arm() / 45.0);
-                    gc.setFill(Color.web("#0b2a55", 0.75));
-                    gc.fillOval(left, FLOOR - 12, h.width(), 24);
-                    gc.setStroke(Color.WHITE.deriveColor(0, 1, 1, warn));
-                    gc.setLineWidth(3);
-                    gc.strokeOval(h.x() - half * shrink, FLOOR - 10 * shrink, h.width() * shrink, 20 * shrink);
+                    disc(SPIKE_SHADE, 0.75, left, FLOOR - 12, h.width(), 24);
+                    gc.setGlobalAlpha(warn);
+                    Image ring = ring((int) Math.round(h.width() * shrink / RING_STEP) * RING_STEP);
+                    gc.drawImage(ring, h.x() - half * shrink - 2, FLOOR - 10 * shrink - 2,
+                            h.width() * shrink + 4, 20 * shrink + 4);
                 } else {
                     double rise = Math.min(1, (h.maxLive() - h.live() + 1) / 4.0);
-                    gc.setFill(ice);
                     for (int i = 0; i < 5; i++) {
                         double cx = left + h.width() * (i + 0.5) / 5;
                         double tall = (60 + 30 * ((i * 37) % 3)) * rise;
-                        gc.fillPolygon(new double[] {cx - 11, cx, cx + 11},
-                                new double[] {FLOOR, FLOOR - tall, FLOOR}, 3);
+                        gc.drawImage(spike(), cx - 11, FLOOR - tall, 22, tall);
                     }
                 }
             }

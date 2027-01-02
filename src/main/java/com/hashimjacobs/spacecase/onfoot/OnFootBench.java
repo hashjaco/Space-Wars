@@ -9,6 +9,11 @@ import java.util.List;
  * Each pilot goes for the nearest enemy and works round a fixed list of moves -- the punch chain, the
  * kick chain, a jump kick, a needle, a full lance -- so every clip, spark and beam comes up. Nobody
  * dies, and half way through both are put at the boss's door.
+ *
+ * {@code --bench=onfoot} starts cold, and shows stalls play does not have: nothing was loaded in the
+ * level before, and about nine seconds in the music engine starts, which on the Raspberry Pi 5 is
+ * one frame of 35 to 100 ms. In play that happens at the menu. Judge hitches by
+ * {@code --bench=flow,coop,level=24}, which gets here by way of a level.
  */
 public final class OnFootBench {
 
